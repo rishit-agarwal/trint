@@ -85,9 +85,10 @@ which every later Java decision depends on.
 | `common-avro` schemas | ✅ | 4 schemas → 6 generated classes |
 | Avro codegen wired | ✅ | `String` not `Utf8`; `timestamp-millis` → `java.time.Instant` |
 | Schema round-trip tests | ✅ | 5 tests, including nulls inside nullable-union maps |
-| Flyway migrations | ⬜ | Incl. the `DEFERRABLE INITIALLY DEFERRED` double-entry trigger |
-| Docker Compose (Kafka KRaft, Schema Registry, Postgres 16) | ⬜ | |
-| `kafka-init` declarative topics | ⬜ | |
+| SQL schema + roles | ✅ | `V1__core_schema` / `V2__roles`. Deferred double-entry trigger and append-only `audit_role` **both verified against a live Postgres** — see [docs/database.md](docs/database.md) |
+| Flyway wired into ledger-service | ⬜ | Migrations exist and are proven; not yet run by the service at boot |
+| Docker Compose (Kafka KRaft, Schema Registry, Postgres 16) | ✅ | All three healthy from cold — see [docs/infrastructure.md](docs/infrastructure.md) |
+| `kafka-init` declarative topics | ✅ | 5 topics from `topics.yaml`; partition counts and retention verified; registry set to `BACKWARD` |
 | Multi-stage images (non-root UID 10001, read-only rootfs) | ⬜ | |
 | Walking skeleton: message in → balanced journal entry out | ⬜ | |
 
@@ -264,14 +265,15 @@ nostro/
 │   ├── common-avro/                       ✅ 4 schemas → 6 generated classes
 │   ├── replay-producer/          :8081    ⬜ replay mode + /ingest facade
 │   ├── fraud-scoring-service/    :8082    ⬜ in-process ONNX, circuit breaker
-│   ├── ledger-service/           :8083    ⬜ double-entry + outbox relay
+│   ├── ledger-service/           :8083    🔨 SQL migrations done; service pending
 │   └── audit-service/            :8084    ⬜ append-only log + /reconcile
 │
-├── infra/                                 ⬜
-│   ├── docker-compose.yml                 ⬜ kafka, schema-registry, postgres, services
+├── infra/                                 🔨
+│   ├── docker-compose.yml                 ✅ kafka, schema-registry, postgres
 │   ├── docker-compose.observability.yml   ⬜ prometheus, grafana, exporters
 │   ├── docker-compose.load.yml            ⬜ k6, pumba
-│   ├── kafka/topics.yaml                  ⬜ declarative topic creation
+│   ├── kafka/topics.yaml                  ✅ 5 topics, declarative
+│   ├── kafka/create-topics.sh             ✅ idempotent one-shot init
 │   ├── prometheus/                        ⬜ scrape config, recording & alert rules
 │   └── grafana/provisioning/dashboards/   ⬜ four dashboards as committed JSON
 │
@@ -533,6 +535,16 @@ is worth flagging because the failure misleads: such a token still authenticates
 legacy REST host (`HTTP 200` from `www.kaggle.com/api/v1`) while the 2.2.x client's calls to
 `api.kaggle.com` return **401** — which reads like a bad key and tempts you to regenerate a
 perfectly good token.
+
+---
+
+## Documentation
+
+| Document | Covers |
+|---|---|
+| [docs/database.md](docs/database.md) | Ledger schema, the deferred constraint trigger, the outbox pattern, append-only enforcement, and the verification run behind each claim |
+| [docs/infrastructure.md](docs/infrastructure.md) | Compose stack, Kafka KRaft listeners, topic declarations, startup ordering, Windows/Docker Desktop notes |
+| [artifacts/model/model_card.md](artifacts/model/model_card.md) | Dataset, split, metrics, thresholds, limitations — generated from `metrics.json`, so it cannot drift |
 
 ---
 

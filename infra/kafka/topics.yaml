@@ -1,0 +1,72 @@
+# Declarative topic definitions.
+#
+# The broker runs with auto.create.topics.enable=false, deliberately. Auto-created
+# topics silently take the broker defaults -- usually one partition -- so a typo in
+# a topic name produces a brand new, wrongly-configured topic instead of an error.
+# Every topic this system uses is declared here and created by the kafka-init
+# one-shot container before any service starts.
+#
+# PARTITIONS: 6 on the main path. Partition count is the unit of consumer
+# parallelism -- a topic with N partitions supports at most N useful consumers in
+# a group -- and it can be increased but never decreased, so 6 leaves room to
+# scale fraud-scoring out to 6 instances without a topic rebuild. The DLT gets 3:
+# it should be nearly empty, and its consumers are not a throughput concern.
+#
+# REPLICATION: 1 everywhere, forced by the single-broker constraint. This is worth
+# being precise about rather than glossing: at RF=1, acks=all guarantees the write
+# reached the ONE replica's log. It guarantees nothing about surviving broker
+# loss, because there is no second copy. The production answer is RF=3 with
+# min.insync.replicas=2, which is what makes acks=all mean "durable across a
+# broker failure".
+#
+# KEY: accountRef on every topic, so all events for one account land on the same
+# partition and preserve per-account ordering. Ordering across accounts is not
+# required and not provided.
+
+topics:
+  - name: transactions.raw
+    partitions: 6
+    replication_factor: 1
+    config:
+      retention.ms: 604800000        # 7 days
+      cleanup.policy: delete
+      # Compression on the broker side; the producer also compresses, and a
+      # matching codec means the broker can store the batch without recompressing.
+      compression.type: producer
+    comment: Ingested transactions, pre-scoring.
+
+  - name: transactions.scored
+    partitions: 6
+    replication_factor: 1
+    config:
+      retention.ms: 604800000        # 7 days
+      cleanup.policy: delete
+      compression.type: producer
+    comment: Scored transactions, consumed by ledger-service.
+
+  - name: transactions.scored.retry
+    partitions: 6
+    replication_factor: 1
+    config:
+      retention.ms: 604800000        # 7 days
+      cleanup.policy: delete
+    comment: Retryable failures, re-consumed by ledger-service after backoff.
+
+  - name: transactions.scored.DLT
+    partitions: 3
+    replication_factor: 1
+    config:
+      retention.ms: 2592000000       # 30 days -- a poison message is evidence,
+                                     # and evidence you deleted after a week is
+                                     # not much use in a post-mortem.
+      cleanup.policy: delete
+    comment: Dead letter topic. Non-retryable failures, with the reason in a header.
+
+  - name: ledger.events
+    partitions: 6
+    replication_factor: 1
+    config:
+      retention.ms: 2592000000       # 30 days
+      cleanup.policy: delete
+      compression.type: producer
+    comment: Published by the outbox relay after a ledger commit. At-least-once.

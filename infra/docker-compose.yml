@@ -1,0 +1,205 @@
+# ============================================================================
+# Core stack: Kafka (KRaft), Schema Registry, Postgres, and the four services.
+#
+# Layered with the other compose files via -f:
+#   docker-compose.yml                 this file
+#   docker-compose.observability.yml   Prometheus, Grafana, exporters
+#   docker-compose.load.yml            k6 and chaos tooling
+#
+# Every dependency uses `condition: service_healthy` rather than bare
+# depends_on. Bare depends_on only waits for the container to START, which for
+# Kafka means "the JVM has begun booting" -- services then race it and fail on
+# first connect. Healthchecks make startup ordering actually mean something.
+#
+# Variables come from the repo-root .env, which Compose reads automatically.
+# ============================================================================
+
+name: nostro
+
+x-service-defaults: &service-defaults
+  restart: unless-stopped
+  networks: [tip]
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+networks:
+  tip:
+    driver: bridge
+
+volumes:
+  kafka-data:
+  postgres-data:
+
+services:
+
+  # --------------------------------------------------------------------------
+  # Kafka in KRaft mode -- no ZooKeeper.
+  #
+  # A single node serving as both broker and controller. The replication-factor
+  # and min-ISR settings below are all 1 because there is only one broker; on a
+  # real cluster these are the settings that decide whether you lose data when a
+  # broker dies, and they would be 3 and 2.
+  # --------------------------------------------------------------------------
+  kafka:
+    <<: *service-defaults
+    image: confluentinc/cp-kafka:7.9.9
+    container_name: tip-kafka
+    ports:
+      - "9092:9092"   # host access, for k6 / kafka CLI from the host
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      # Two listeners: INTERNAL for container-to-container, EXTERNAL for the
+      # host. They must advertise different hostnames -- a client resolves the
+      # advertised address, so advertising "kafka" to the host would send it to
+      # a name that does not resolve outside the compose network.
+      #
+      # LISTENERS bind, ADVERTISED_LISTENERS are what clients are told to dial.
+      # Bind every listener to 0.0.0.0: naming the host here (INTERNAL://kafka:9093)
+      # binds only the interface that resolves to, so nothing inside the container
+      # can reach the broker on localhost -- which silently breaks any healthcheck
+      # or CLI call that uses localhost, while the broker itself logs no error at
+      # all and looks perfectly fine.
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9093,EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:29093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9093,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+
+      # Single-broker constraint. See topics.yaml for what acks=all does and
+      # does not guarantee at RF=1.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+      # Off deliberately: a typo in a topic name should be an error, not a new
+      # single-partition topic created behind your back.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+
+      KAFKA_HEAP_OPTS: "-Xmx1g -Xms1g"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      # Lists topics rather than just checking the port: a bound socket does not
+      # mean the broker has finished loading its metadata log.
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9093 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+          cpus: "2.0"
+
+  # --------------------------------------------------------------------------
+  # Schema Registry.
+  #
+  # Compatibility mode is set to BACKWARD by kafka-init rather than here,
+  # because it is a runtime API call, not a broker setting.
+  # --------------------------------------------------------------------------
+  schema-registry:
+    <<: *service-defaults
+    image: confluentinc/cp-schema-registry:7.9.9
+    container_name: tip-schema-registry
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8085:8081"   # 8081 is taken on the host by replay-producer
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka:9093
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR: 1
+      SCHEMA_REGISTRY_HEAP_OPTS: "-Xmx384m"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/subjects >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "0.5"
+
+  # --------------------------------------------------------------------------
+  # Postgres. Owns the ledger, the outbox, and the audit log.
+  #
+  # Flyway migrations run from ledger-service at boot, not from an init script
+  # here, so the schema is versioned with the code that depends on it.
+  # --------------------------------------------------------------------------
+  postgres:
+    <<: *service-defaults
+    image: postgres:16-alpine
+    container_name: tip-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tip}
+      POSTGRES_USER: ${POSTGRES_USER:-tip}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tip_local_dev_only}
+      # Deterministic collation, so ORDER BY does not depend on the host locale.
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - max_connections=120
+      # The outbox relay polls every 200ms; these make its behaviour visible in
+      # pg_stat_statements and the slow log rather than a mystery.
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - log_min_duration_statement=500
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tip} -d ${POSTGRES_DB:-tip}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "1.0"
+
+  # --------------------------------------------------------------------------
+  # One-shot: create topics, set registry compatibility, exit 0.
+  #
+  # Services depend on this with `condition: service_completed_successfully`, so
+  # nothing starts against a broker with no topics.
+  # --------------------------------------------------------------------------
+  kafka-init:
+    image: confluentinc/cp-kafka:7.9.9
+    container_name: tip-kafka-init
+    networks: [tip]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9093
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      SCHEMA_COMPATIBILITY: BACKWARD
+    volumes:
+      - ./kafka/topics.yaml:/config/topics.yaml:ro
+      - ./kafka/create-topics.sh:/config/create-topics.sh:ro
+    entrypoint: ["bash", "/config/create-topics.sh"]
+    restart: on-failure
