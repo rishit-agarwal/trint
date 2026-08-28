@@ -15,7 +15,7 @@ Runtime — load-tested to breakpoint and chaos-tested under induced failure.
 | | |
 |---|---|
 | **Phase** | 1 of 9 complete · Phase 2 in progress |
-| **Test suite** | **135 / 135 passing** (111 Python · 24 Java) · [details](docs/testing.md) |
+| **Test suite** | **166 / 166 passing** (111 Python · 55 Java) · [details](docs/testing.md) |
 | **Model** | ✅ Trained on real IEEE-CIS data — **PR-AUC 0.4633**, 2.59× the baseline |
 | **Services** | None built yet (Phases 2–5) |
 | **Evidence pack** | Model quality measured · throughput / latency / chaos **not yet** |
@@ -94,14 +94,20 @@ which every later Java decision depends on.
 
 **Gate:** `docker compose up` healthy from cold; one message in, one balanced journal entry out.
 
-### ⬜ Phase 3 — Scoring service & the parity gate
+### 🔨 Phase 3 — Scoring service & the parity gate *(in progress)*
 
-`fraud-scoring-service` · pooled `OrtSession` loaded once at boot · `FeatureAssembler` reading
-order **from the spec, never hardcoded** · batch tensor per poll · Resilience4j circuit breaker +
-bulkhead → `DEGRADED`, never drop · Kafka EOS (consume→produce).
+| Item | Status | Notes |
+|---|---|---|
+| `FeatureSpec` loader | ✅ | Feature order read from the spec, **never hardcoded**; validates at load |
+| `FeatureAssembler` (11 ops) | ✅ | Java twin of `tip_ml.features`, 21 unit tests |
+| `OnnxScorer` + session pool | ✅ | Loaded once at boot; refuses a model whose width disagrees with the spec |
+| **Parity gate (build-failing)** | ✅ | **max abs diff 8.941e-08** over 10,000 rows vs 1e-5 tolerance · **zero decision disagreements** |
+| **ArchUnit label-leakage rule** | ✅ | Verified to actually fire by writing a violating class and confirming the build broke |
+| Spring Boot app + Kafka consumer | ⬜ | |
+| Resilience4j breaker + bulkhead → `DEGRADED` | ⬜ | |
+| Serving latency measured | ⬜ | |
 
-**Gate:** parity test < 1e-5 (build-failing) · ArchUnit label-leakage rule · serving latency
-targets measured.
+**Gate:** AC-03 and AC-04 — both **passing**.
 
 ### ⬜ Phase 4 — Ledger correctness
 
@@ -150,11 +156,11 @@ the separated-host contention run.
 
 ## Test suite
 
-**135 tests, all passing.** Full breakdown in [docs/testing.md](docs/testing.md).
+**166 tests, all passing.** Full breakdown in [docs/testing.md](docs/testing.md).
 
 ```bash
 cd ml && .venv/Scripts/python -m pytest tests/ -v     # 111 passed
-./gradlew test                                        #  24 passed
+./gradlew test                                        #  55 passed
 ./scripts/verify-stack.sh                             #  18 passed, 0 failed
 ```
 
@@ -167,6 +173,9 @@ cd ml && .venv/Scripts/python -m pytest tests/ -v     # 111 passed
 | Thresholds | `test_threshold.py` | 15 | — |
 | Kaggle auth | `test_kaggle_auth.py` | 20 | — (no network) |
 | Avro wire format | `SchemaRoundTripTest` | 5 | generated Avro classes |
+| **Python→Java parity** | `ParityTest` | 6 | **the real ONNX model + 10,000 held-out rows** |
+| Feature assembler | `FeatureAssemblerTest` | 21 | the committed `feature_spec.json` |
+| Architecture rules | `ArchitectureTest` | 4 | compiled scoring bytecode |
 | **Database schema** | `MigrationSchemaTest` | 19 | **real Postgres 16** (Testcontainers) |
 | Deployed topology | `verify-stack.sh` | 18 | the running compose stack |
 

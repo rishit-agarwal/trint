@@ -1,10 +1,10 @@
 # Testing
 
-**135 tests · 111 Python · 24 Java · all passing.**
+**166 tests · 111 Python · 55 Java · all passing.**
 
 ```bash
 cd ml && .venv/Scripts/python -m pytest tests/ -v     # 111
-./gradlew test                                        # 24
+./gradlew test                                        #  55
 ./scripts/verify-stack.sh                             # 18 topology assertions
 ```
 
@@ -27,6 +27,9 @@ bug will be.
 | Thresholds | `test_threshold.py` | 15 | — |
 | Kaggle auth | `test_kaggle_auth.py` | 20 | — (no network) |
 | Avro wire format | `SchemaRoundTripTest` | 5 | generated Avro classes |
+| **Python→Java parity** | `ParityTest` | 6 | **the real ONNX model + 10,000 held-out rows** |
+| Feature assembler | `FeatureAssemblerTest` | 21 | the committed `feature_spec.json` |
+| Architecture rules | `ArchitectureTest` | 4 | compiled scoring bytecode |
 | **Database schema** | `MigrationSchemaTest` | 19 | **real Postgres 16** (Testcontainers) |
 | Deployed topology | `verify-stack.sh` | 18 | the running compose stack |
 
@@ -47,6 +50,37 @@ blamed on the Java implementation.
 Also asserts the fixture is byte-clean for a JVM reader: no `NaN` or `Infinity` (invalid JSON that
 Python's `json` module emits happily), no carriage returns, positional alignment between rows and
 scores, and every source column present explicitly rather than omitted-meaning-null.
+
+### `ParityTest` — the build-failing gate
+
+Without this, "the model is served in-process" is an unverified claim. With it, the claim is
+measured:
+
+```
+[parity] rows=10000  max|java-python|=8.941e-08  tolerance=1e-05  model=xgb-thin-20260828-6d23e07
+```
+
+**112x inside tolerance**, and **zero decision disagreements** — no transaction lands in a
+different band in Java than it did in Python, which is the property that actually protects a
+ledger posting.
+
+The fixture holds raw source fields, not a pre-assembled tensor. Handing Java a finished feature
+matrix would test ONNX Runtime, and ONNX Runtime is not where the bug will be. The bug will be a
+frequency-table key formatting as `"1234.0"` in one language and `"1234"` in the other, routing
+every lookup to the UNSEEN bucket while the model returns entirely plausible scores.
+
+### `ArchitectureTest` — a guard proven to fire
+
+The label-leakage rule is only worth anything if it actually fails. It was verified by writing a
+class that reads `getLabelIsFraud()` and confirming the build broke:
+
+```
+Rule 'no classes should call method where target name matching '.*[lL]abelIsFraud.*'' was violated (1 times)
+BUILD FAILED
+```
+
+The probe was then deleted. A rule that has never failed may be passing vacuously — checking
+costs two minutes and converts an assumption into evidence.
 
 ### `MigrationSchemaTest` — real Postgres, not a stand-in
 
@@ -93,6 +127,7 @@ Written down because each one was a real defect found by a test rather than by l
 | 4 | `test_threshold.py` | `threshold.select()` silently returned thresholds from a split with **zero fraud labels** — numbers that drive ledger postings, derived from nothing. Now refuses |
 | 5 | `verify-stack.sh` work | `KAFKA_LISTENERS: INTERNAL://kafka:9093` binds only that interface, so `localhost` was unreachable inside the container. Healthcheck failed forever while **Kafka logged no errors and worked perfectly** |
 | 6 | `test_artifacts.py` | Exact rank equality between float32 (ONNX) and float64 (Python) is unachievable — 6 inversions in 10,000, largest 1.8e-07. The assertion now tests what matters: no inversion exceeding the parity tolerance |
+| 7 | ArchUnit probe | Confirmed the label-leakage rule fires on a real violation rather than passing vacuously |
 
 ---
 
@@ -118,8 +153,6 @@ pipeline still gets a green suite rather than a wall of misleading failures.
 
 | Suite | Phase | Purpose |
 |---|---|---|
-| `ParityTest` (Java) | 3 | **Build-failing.** Java assembler + ONNX vs `expected_scores.csv`, tolerance 1e-5 |
-| `ArchitectureTest` (ArchUnit) | 3 | No reference to `labelIsFraud` from the scoring package |
 | Ledger consumer integration | 4 | Duplicate suppression, retry/DLT routing, outbox relay drain |
 | Reconciliation | 5 | `/reconcile` returns `mismatches: 0` |
 | Chaos (CE-01…CE-08) | 8 | Each with a hypothesis and pass criterion |
