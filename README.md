@@ -467,16 +467,33 @@ Then verify, before spending 1.2 GB of download on it:
 cd ml && .venv/Scripts/python -m tip_ml.check_kaggle
 ```
 
-It checks three things independently, because Kaggle's own errors conflate them:
+It checks four things independently:
 
-| Stage | Failure looks like | Actual cause |
+| Stage | Failure | Actual cause |
 |---|---|---|
 | Credentials present | — | Nothing in `.env`, env vars, or `~/.kaggle` |
-| Credentials valid | **401** | Wrong or revoked key |
-| Rules accepted | **403** | Rules not accepted — *the credentials are fine* |
+| Client initialised | — | Malformed value (stray quotes, whitespace) |
+| File listing | **401** | Token wrong, revoked, or in the wrong variable |
+| **Download authorised** | **403** | Competition rules not accepted — *credentials are fine* |
 
-Note that `KaggleApi.authenticate()` performs no round trip — it only loads credentials and
-succeeds with a completely invalid key. Only the third stage verifies anything.
+Two traps worth knowing, both of which produce a confidently wrong "everything is fine":
+
+- `KaggleApi.authenticate()` performs **no round trip**. It only loads credentials and succeeds
+  with a completely invalid token, so it can never be treated as verification.
+- **Listing competition files does not require accepting the rules.** File metadata is public, so
+  a listing-based check returns 200 for an account that has never accepted them — and the
+  download then fails afterwards, long after the credentials were declared good. Only attempting
+  the download tests authorisation, which is what the fourth stage does (streamed and closed
+  immediately, so it costs a redirect rather than a gigabyte).
+
+### Credential variable
+
+The current Kaggle client (2.2.x) uses a **single opaque token** (`KAGGLE_API_TOKEN`), not the
+older username + 32-hex-key pair. A new-style token left in `KAGGLE_KEY` is promoted automatically
+so an existing setup keeps working. This is worth flagging because the failure misleads: such a
+token still authenticates against the legacy REST host (`HTTP 200` from `www.kaggle.com/api/v1`)
+while the 2.2.x client's calls to `api.kaggle.com` return **401** — which reads like a bad key and
+tempts you to regenerate a perfectly good token.
 
 Then `python -m tip_ml.pipeline` retrains on the real 590k rows against the identical contract, and
 the Results tables above start filling in.

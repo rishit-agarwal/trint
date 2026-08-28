@@ -34,13 +34,13 @@ def download() -> None:
         log.info("Raw data already present at %s, skipping download.", target)
         return
 
-    # Imported lazily: the kaggle package authenticates at import time and throws
-    # if credentials are absent, which would break every other command in this
-    # package including the ones that do not need Kaggle at all.
-    from kaggle.api.kaggle_api_extended import KaggleApi
+    # Imported lazily via the helper: the kaggle package authenticates at import
+    # time and throws if credentials are absent, which would break every other
+    # command in this package including those that never touch Kaggle.
+    from .kaggle_auth import build_api
 
-    api = KaggleApi()
-    api.authenticate()
+    api, source = build_api()
+    log.info("Kaggle credentials from %s", source)
 
     log.info("Downloading %s (~1.2 GB)...", config.KAGGLE_COMPETITION)
     api.competition_download_files(
