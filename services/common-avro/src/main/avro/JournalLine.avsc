@@ -1,0 +1,12 @@
+{
+  "type": "record",
+  "name": "JournalLine",
+  "namespace": "com.tip.avro",
+  "doc": "One side of a double-entry posting. Every journal entry carries lines whose debits and credits sum equal; the database enforces this with a deferred constraint trigger that fires at COMMIT.",
+  "fields": [
+    {"name": "lineId", "type": "long"},
+    {"name": "accountRef", "type": "string"},
+    {"name": "direction", "type": {"type": "enum", "name": "Direction", "symbols": ["DEBIT", "CREDIT"]}},
+    {"name": "amountMinor", "type": "long"}
+  ]
+}

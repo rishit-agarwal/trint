@@ -1,0 +1,21 @@
+{
+  "type": "record",
+  "name": "RawTransaction",
+  "namespace": "com.tip.avro",
+  "doc": "A transaction as ingested, before scoring. Source fields are carried in two maps keyed by their original dataset column name, so the fraud model's feature spec can evolve without a schema change.",
+  "fields": [
+    {"name": "transactionId", "type": "string", "doc": "Idempotency key. Unique across the pipeline; the ledger enforces this at the DB level."},
+    {"name": "accountRef", "type": "string", "doc": "Derived pseudo-account, sha256(card1||card2||addr1)[0:16]. Also the partition key, so all events for one account preserve order."},
+    {"name": "merchantRef", "type": "string", "doc": "Derived pseudo-merchant, sha256(ProductCD||R_emaildomain)[0:16]."},
+    {"name": "eventTimeMillis", "type": {"type": "long", "logicalType": "timestamp-millis"}, "doc": "Stamped at produce time and carried through every schema; this is what makes end-to-end latency measurable."},
+    {"name": "amountMinor", "type": "long", "doc": "Amount in minor units (cents). Integer to avoid float drift in a ledger."},
+    {"name": "currency", "type": "string", "default": "USD"},
+    {"name": "productCd", "type": ["null", "string"], "default": null},
+    {"name": "cardFeatures", "type": {"type": "map", "values": ["null", "string"]}, "doc": "String-valued source columns, keyed by original column name (ProductCD, card4, P_emaildomain, ...). Read by the feature assembler via feature_spec.json.", "default": {}},
+    {"name": "emailDomain", "type": ["null", "string"], "default": null},
+    {"name": "deviceInfo", "type": ["null", "string"], "default": null},
+    {"name": "numericFeatures", "type": {"type": "map", "values": ["null", "double"]}, "doc": "Numeric source columns, keyed by original column name (TransactionAmt, C1..C14, D1..D15, card1, ...).", "default": {}},
+    {"name": "producerSeq", "type": "long", "doc": "Monotonic per partition key. The duplicate-injection test uses this to assert exactly-once downstream."},
+    {"name": "labelIsFraud", "type": ["null", "int"], "default": null, "doc": "OFFLINE EVALUATION ONLY. Must never be read by the scoring service; an ArchUnit rule enforces that no scoring-package class references this field."}
+  ]
+}

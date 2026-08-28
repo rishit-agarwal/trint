@@ -1,0 +1,27 @@
+{
+  "type": "record",
+  "name": "ScoredTransaction",
+  "namespace": "com.tip.avro",
+  "doc": "A transaction after fraud scoring. Avro has no record inheritance, so RawTransaction's fields are repeated here rather than extended.",
+  "fields": [
+    {"name": "transactionId", "type": "string"},
+    {"name": "accountRef", "type": "string"},
+    {"name": "merchantRef", "type": "string"},
+    {"name": "eventTimeMillis", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "amountMinor", "type": "long"},
+    {"name": "currency", "type": "string", "default": "USD"},
+    {"name": "productCd", "type": ["null", "string"], "default": null},
+    {"name": "cardFeatures", "type": {"type": "map", "values": ["null", "string"]}, "default": {}},
+    {"name": "emailDomain", "type": ["null", "string"], "default": null},
+    {"name": "deviceInfo", "type": ["null", "string"], "default": null},
+    {"name": "numericFeatures", "type": {"type": "map", "values": ["null", "double"]}, "default": {}},
+    {"name": "producerSeq", "type": "long"},
+    {"name": "labelIsFraud", "type": ["null", "int"], "default": null},
+
+    {"name": "riskScore", "type": ["null", "double"], "default": null, "doc": "Null when the decision is DEGRADED -- the model was unavailable but the transaction was not dropped."},
+    {"name": "decision", "type": {"type": "enum", "name": "Decision", "symbols": ["APPROVE", "REVIEW", "DECLINE", "DEGRADED"]}},
+    {"name": "modelVersion", "type": "string"},
+    {"name": "scoringLatencyMicros", "type": "long"},
+    {"name": "scoredAtMillis", "type": {"type": "long", "logicalType": "timestamp-millis"}}
+  ]
+}

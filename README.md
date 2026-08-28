@@ -14,8 +14,8 @@ Runtime — load-tested to breakpoint and chaos-tested under induced failure.
 
 | | |
 |---|---|
-| **Phase** | 1 of 9 — *Model & serving contract* ✅ |
-| **Test suite** | 30 / 30 passing |
+| **Phase** | 1 of 9 complete · Phase 2 in progress |
+| **Test suite** | 35 / 35 passing (30 Python · 5 Java) |
 | **Model** | ⚠️ **Synthetic data only** — real dataset not yet ingested |
 | **Services** | None built yet (Phases 2–5) |
 | **Evidence pack** | Empty — nothing measured yet |
@@ -52,8 +52,8 @@ a backend engineering audience and a data science audience.
 | Python 3.12 + venv | ✅ | 3.11/3.12 launcher entries were **stale** — pointed at deleted executables. `onnxmltools` has no confirmed 3.13 support, so 3.12 was installed properly |
 | ML dependencies | ✅ | pandas 3.0.5, xgboost 3.4.1, onnxmltools 1.16, onnxruntime 1.29, skl2onnx 1.20 |
 | Kaggle API credentials | ❌ **BLOCKED** | Manual step — see [Blocked on you](#-blocked-on-you) |
-| Gradle wrapper | ⬜ | Phase 2 |
-| GNU Make | ⬜ | Phase 2 |
+| Gradle wrapper | ✅ | 8.14, committed. The `Gradle.Gradle` winget package does not exist, so bootstrapped from the official distribution |
+| GNU Make | ✅ | 3.81 |
 
 ### ✅ Phase 1 — Basic model & serving contract *(complete)*
 
@@ -76,13 +76,20 @@ which every later Java decision depends on.
 | Synthetic mode | ✅ | Produces a *genuine* contract before Kaggle access exists |
 | **Train on real IEEE-CIS data** | ❌ **BLOCKED** | Needs Kaggle credentials |
 
-### ⬜ Phase 2 — Scaffold & walking skeleton
+### 🔨 Phase 2 — Scaffold & walking skeleton *(in progress)*
 
-Gradle multi-module build · `common-avro` schemas + codegen · Flyway migrations (including the
-`DEFERRABLE INITIALLY DEFERRED` double-entry trigger) · Compose with Kafka (KRaft) + Schema
-Registry + Postgres 16 · `kafka-init` declarative topic creation · multi-stage images
-(non-root UID 10001, read-only rootfs) · thinnest end-to-end flow: message in → balanced journal
-entry out.
+| Item | Status | Notes |
+|---|---|---|
+| Gradle multi-module build | ✅ | Java 21 toolchain pinned explicitly — the machine also has a JDK 11 |
+| Dependency version pins | ✅ | Every version verified against real repository metadata, not guessed |
+| `common-avro` schemas | ✅ | 4 schemas → 6 generated classes |
+| Avro codegen wired | ✅ | `String` not `Utf8`; `timestamp-millis` → `java.time.Instant` |
+| Schema round-trip tests | ✅ | 5 tests, including nulls inside nullable-union maps |
+| Flyway migrations | ⬜ | Incl. the `DEFERRABLE INITIALLY DEFERRED` double-entry trigger |
+| Docker Compose (Kafka KRaft, Schema Registry, Postgres 16) | ⬜ | |
+| `kafka-init` declarative topics | ⬜ | |
+| Multi-stage images (non-root UID 10001, read-only rootfs) | ⬜ | |
+| Walking skeleton: message in → balanced journal entry out | ⬜ | |
 
 **Gate:** `docker compose up` healthy from cold; one message in, one balanced journal entry out.
 
@@ -179,6 +186,18 @@ tests/test_onnx_export.py::test_batching_is_equivalent_to_single_row            
 ============================== 30 passed in 12.78s ==============================
 ```
 
+```
+$ ./gradlew :services:common-avro:test
+
+SchemaRoundTripTest > RawTransaction survives a binary round trip, nulls inside maps included PASSED
+SchemaRoundTripTest > ScoredTransaction carries a null score when DEGRADED                    PASSED
+SchemaRoundTripTest > LedgerEvent carries balanced double-entry lines                         PASSED
+SchemaRoundTripTest > Strings generate as java.lang.String, not Avro Utf8                     PASSED
+SchemaRoundTripTest > timestamp-millis maps to java.time.Instant                              PASSED
+
+BUILD SUCCESSFUL
+```
+
 ### What each group actually guards
 
 | Group | Tests | Guards against |
@@ -189,6 +208,7 @@ tests/test_onnx_export.py::test_batching_is_equivalent_to_single_row            
 | `TestLeakage` | 3 | Fitted state moving when data it wasn't fitted on changes; the label becoming a feature source; an unseen category crashing instead of falling back |
 | `TestOps` | 6 | Each individual transform — including that hour 23 and hour 00 are adjacent in the cyclical encoding |
 | `test_onnx_export` | 5 | That onnxmltools can convert this XGBoost version at all; that conversion doesn't change the model; that the output stays a plain `[N,2]` tensor rather than a ZipMap (which would defeat batching) |
+| `SchemaRoundTripTest` | 5 | The Avro wire format — including that a `null` *inside* a nullable-union map survives as present-but-null rather than vanishing, and that `DEGRADED` can carry a null score (the pipeline must never drop a transaction because the model is unhealthy) |
 
 ### Test suites still to be written
 
@@ -236,8 +256,12 @@ nostro/
 │       ├── expected_scores.csv            ✅ what Python scores them
 │       └── expected_features_head.csv     ✅ turns "scores differ" into "column 17 differs"
 │
-├── services/                              ⬜ Gradle multi-module
-│   ├── common-avro/                       ⬜ shared schemas + codegen
+├── gradlew · gradle/wrapper/               ✅ Gradle 8.14, committed
+├── settings.gradle.kts                    ✅ modules + Confluent repo
+├── build.gradle.kts                       ✅ version pins, Java 21 toolchain
+│
+├── services/                              🔨 Gradle multi-module
+│   ├── common-avro/                       ✅ 4 schemas → 6 generated classes
 │   ├── replay-producer/          :8081    ⬜ replay mode + /ingest facade
 │   ├── fraud-scoring-service/    :8082    ⬜ in-process ONNX, circuit breaker
 │   ├── ledger-service/           :8083    ⬜ double-entry + outbox relay

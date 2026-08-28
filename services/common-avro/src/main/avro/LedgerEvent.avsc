@@ -1,0 +1,16 @@
+{
+  "type": "record",
+  "name": "LedgerEvent",
+  "namespace": "com.tip.avro",
+  "doc": "Emitted by the outbox relay after a ledger commit. Delivery is at-least-once by construction, so audit-service dedupes on (topic, partition, offset).",
+  "fields": [
+    {"name": "eventId", "type": "string", "doc": "Outbox row identity; the audit log's unique key."},
+    {"name": "entryId", "type": "long"},
+    {"name": "transactionId", "type": "string"},
+    {"name": "accountRef", "type": "string"},
+    {"name": "amountMinor", "type": "long"},
+    {"name": "decision", "type": "string"},
+    {"name": "committedAtMillis", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "lines", "type": {"type": "array", "items": "com.tip.avro.JournalLine"}}
+  ]
+}
