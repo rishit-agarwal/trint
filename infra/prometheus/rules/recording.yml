@@ -1,0 +1,74 @@
+# Recording rules for anything a dashboard evaluates over a long window.
+#
+# The point is to keep panel evaluation off the hot path. On a 16 GB box running
+# the whole stack plus a load test, a dashboard doing five 5-minute range queries
+# per refresh competes with the system under test -- and then the measurement
+# perturbs the thing being measured.
+
+groups:
+  - name: tip_pipeline
+    interval: 15s
+    rules:
+      # The single number that answers "is anything falling on the floor".
+      # At steady state this sits at 1.0; below that, something is lagging or
+      # lost, and the other panels say which.
+      - record: tip:pipeline_completion_ratio
+        expr: |
+          sum(rate(tip_ledger_commits_total[5m]))
+            / clamp_min(sum(rate(tip_produced_total[5m])), 0.001)
+
+      - record: tip:throughput_msgs_per_sec
+        expr: sum(rate(tip_produced_total[1m]))
+
+      - record: tip:scored_per_sec
+        expr: sum(rate(tip_scoring_produced_total[1m]))
+
+      - record: tip:committed_per_sec
+        expr: sum(rate(tip_ledger_commits_total[1m]))
+
+      - record: tip:e2e_latency_p99
+        expr: histogram_quantile(0.99, sum(rate(tip_e2e_latency_seconds_bucket[5m])) by (le))
+
+      - record: tip:e2e_latency_p95
+        expr: histogram_quantile(0.95, sum(rate(tip_e2e_latency_seconds_bucket[5m])) by (le))
+
+      - record: tip:e2e_latency_p50
+        expr: histogram_quantile(0.50, sum(rate(tip_e2e_latency_seconds_bucket[5m])) by (le))
+
+      - record: tip:inference_latency_p99
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(tip_scoring_duration_seconds_bucket{stage="inference"}[5m])) by (le))
+
+      - record: tip:consumer_lag_total
+        expr: sum(kafka_consumergroup_lag)
+
+  # "Error rate" is ambiguous, so all five are defined explicitly rather than
+  # left to whoever writes the next dashboard panel.
+  - name: tip_error_rates
+    interval: 15s
+    rules:
+      - record: tip:deserialization_error_rate
+        expr: |
+          sum(rate(tip_deserialization_errors_total[1m]))
+            / clamp_min(sum(rate(tip_produced_total[1m])), 0.001)
+
+      - record: tip:retry_rate
+        expr: |
+          sum(rate(tip_retry_attempts_total[1m]))
+            / clamp_min(sum(rate(tip_ledger_commits_total[1m])), 0.001)
+
+      - record: tip:dlq_rate
+        expr: |
+          sum(rate(tip_dlt_messages_total[1m]))
+            / clamp_min(sum(rate(tip_produced_total[1m])), 0.001)
+
+      - record: tip:degraded_scoring_rate
+        expr: |
+          sum(rate(tip_degraded_total[1m]))
+            / clamp_min(sum(rate(tip_decisions_total[1m])), 0.001)
+
+      - record: tip:outbox_relay_failure_rate
+        expr: |
+          sum(rate(tip_outbox_relay_errors_total[1m]))
+            / clamp_min(sum(rate(tip_outbox_published_total[1m])), 0.001)

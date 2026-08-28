@@ -1,0 +1,84 @@
+spring:
+  application:
+    name: ledger-service
+
+  datasource:
+    url: ${POSTGRES_URL:jdbc:postgresql://localhost:5432/tip}
+    username: ${POSTGRES_USER:tip}
+    password: ${POSTGRES_PASSWORD:tip_local_dev_only}
+    hikari:
+      # Three listener threads plus the relay plus headroom. Sized deliberately:
+      # an oversized pool on a 1 GB Postgres just moves contention from the
+      # application into the database.
+      maximum-pool-size: 12
+      minimum-idle: 2
+      connection-timeout: 10000
+
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+
+    consumer:
+      group-id: ledger
+      auto-offset-reset: earliest
+      # Offsets are acked manually, only after the database transaction commits.
+      enable-auto-commit: false
+      # Never act on the output of a scoring batch that later aborted.
+      isolation-level: read_committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: io.confluent.kafka.serializers.KafkaAvroDeserializer
+      properties:
+        schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8085}
+        specific.avro.reader: true
+        max.poll.records: 100
+
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: io.confluent.kafka.serializers.KafkaAvroSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8085}
+        compression.type: snappy
+
+tip:
+  ledger:
+    input-topic: transactions.scored
+    retry-topic: transactions.scored.retry
+    dlt-topic: transactions.scored.DLT
+    events-topic: ledger.events
+    outbox:
+      # Fast enough that relay lag stays a small fraction of end-to-end latency,
+      # slow enough that an idle system is not hammering Postgres.
+      poll-interval-ms: 200
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always
+  metrics:
+    tags:
+      application: ledger-service
+    distribution:
+      percentiles-histogram:
+        tip_ledger_commit_duration_seconds: true
+        tip_e2e_latency_seconds: true
+
+server:
+  port: 8083
+
+logging:
+  level:
+    com.tip.ledger: INFO
+    org.apache.kafka: WARN

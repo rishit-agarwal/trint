@@ -1,10 +1,14 @@
 # Testing
 
-**166 tests · 111 Python · 55 Java · all passing.**
+**193 verified · 111 Python · 82 Java.**
+
+Plus 19 written-but-unrun (`AuditServiceTest`), excluded from that count because
+Testcontainers needs Docker and the development machine ran out of memory. Every
+number above was observed in a real run.
 
 ```bash
 cd ml && .venv/Scripts/python -m pytest tests/ -v     # 111
-./gradlew test                                        #  55
+./gradlew test                                        #  82
 ./scripts/verify-stack.sh                             # 18 topology assertions
 ```
 
@@ -31,6 +35,8 @@ bug will be.
 | Feature assembler | `FeatureAssemblerTest` | 21 | the committed `feature_spec.json` |
 | Architecture rules | `ArchitectureTest` | 4 | compiled scoring bytecode |
 | **Database schema** | `MigrationSchemaTest` | 19 | **real Postgres 16** (Testcontainers) |
+| **Ledger service** | `LedgerServiceIntegrationTest` | 14 | **real Postgres 16** |
+| Audit & reconciliation | `AuditServiceTest` | *19 — unrun* | Postgres (blocked on memory) |
 | Deployed topology | `verify-stack.sh` | 18 | the running compose stack |
 
 ---

@@ -1,5 +1,5 @@
-// Placeholder so the multi-module build and the Docker dependency layer resolve.
-// Filled in when this service is implemented.
+// Feeds transactions.raw: timed replay of the held-out split, plus an HTTP ingest
+// facade so a load generator can drive arbitrary rates.
 
 plugins {
     java
@@ -13,10 +13,8 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.kafka:spring-kafka")
     implementation("io.micrometer:micrometer-registry-prometheus")
+    implementation("org.springframework.boot:spring-boot-starter-validation")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
+    testImplementation("org.assertj:assertj-core:3.27.3")
 }
-
-// No application class yet, so there is nothing to package.
-tasks.named("bootJar") { enabled = false }
-tasks.named("jar") { enabled = true }

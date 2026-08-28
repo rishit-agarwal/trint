@@ -1,0 +1,82 @@
+# Alert rules.
+#
+# Each one names a condition someone would actually be paged for, with a `for`
+# duration chosen so a normal transient does not fire it. An alert that fires
+# during ordinary operation trains people to ignore alerts.
+
+groups:
+  - name: tip_alerts
+    rules:
+      - alert: PipelineIncomplete
+        expr: tip:pipeline_completion_ratio < 0.99
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "Pipeline is not draining ({{ $value | humanizePercentage }} completion)"
+          description: >-
+            Fewer transactions are being committed than produced. Something is
+            lagging or lost; check consumer lag and the DLQ rate to tell which.
+
+      - alert: ConsumerLagGrowing
+        expr: deriv(sum(kafka_consumergroup_lag)[5m:]) > 0 and sum(kafka_consumergroup_lag) > 10000
+        for: 3m
+        labels: {severity: warning}
+        annotations:
+          summary: "Consumer lag is growing monotonically"
+          description: >-
+            The system is no longer draining as fast as it fills. This is the
+            breakpoint condition from LT-03, not merely a slow period.
+
+      - alert: OutboxStalled
+        expr: tip_outbox_relay_lag_seconds > 30
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Outbox relay is stalled ({{ $value }}s behind)"
+          description: >-
+            Ledger entries are committing but their events are not reaching
+            Kafka. Nothing is lost -- the outbox is durable -- but downstream is
+            blind until the relay drains.
+
+      - alert: DLQActivity
+        expr: rate(tip_dlt_messages_total[5m]) > 0
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "Messages are being dead-lettered"
+          description: "Expected only during CE-05. Otherwise investigate immediately."
+
+      - alert: ReconciliationMismatch
+        expr: tip_reconciliation_mismatches > 0
+        for: 0m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} ledger integrity violations"
+          description: >-
+            The ledger is internally inconsistent. This should be impossible --
+            the double-entry trigger and unique constraint prevent it -- so treat
+            any occurrence as a genuine defect, not a tuning problem.
+
+      - alert: ScoringDegraded
+        expr: tip:degraded_scoring_rate > 0.01
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of transactions are scoring DEGRADED"
+          description: >-
+            The model is unavailable or slow. Transactions are still settling, to
+            SUSPENSE, so nothing is lost -- but they are not being risk-assessed.
+
+      - alert: E2ELatencyBreach
+        expr: tip:e2e_latency_p99 > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "End-to-end p99 is {{ $value }}s"
+
+      - alert: CircuitBreakerOpen
+        expr: resilience4j_circuitbreaker_state{state="open"} == 1
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Circuit breaker {{ $labels.name }} is OPEN"

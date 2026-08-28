@@ -1,0 +1,48 @@
+spring:
+  application:
+    name: replay-producer
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: io.confluent.kafka.serializers.KafkaAvroSerializer
+      acks: all
+      properties:
+        # The property CE-08 exists to prove. Under induced packet loss the
+        # producer retries; without idempotence those retries become duplicates
+        # downstream, and with it they do not.
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        retries: 2147483647
+        schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8085}
+        compression.type: snappy
+        linger.ms: 5
+
+tip:
+  replay:
+    raw-topic: transactions.raw
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: replay-producer
+    distribution:
+      percentiles-histogram:
+        tip_produce_duration_seconds: true
+
+server:
+  port: 8081
+
+logging:
+  level:
+    com.tip.replay: INFO
+    org.apache.kafka: WARN

@@ -1,0 +1,57 @@
+# Prometheus scrape configuration.
+#
+# Scrape intervals differ per source on purpose. Application metrics drive the
+# latency panels and need 5s resolution to resolve a p99 spike; exporters that
+# report slow-moving state do not, and scraping them at 5s just costs storage.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    stack: nostro
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # The four services. 5s: fast enough to resolve a latency spike that lasts
+  # only a few seconds, which is exactly what a chaos experiment produces.
+  - job_name: tip-services
+    scrape_interval: 5s
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["replay-producer:8081"]
+        labels: {service: replay-producer}
+      - targets: ["fraud-scoring-service:8082"]
+        labels: {service: fraud-scoring-service}
+      - targets: ["ledger-service:8083"]
+        labels: {service: ledger-service}
+      - targets: ["audit-service:8084"]
+        labels: {service: audit-service}
+
+  # Consumer lag. This is the single most important external signal in the
+  # system: it distinguishes "slow" from "falling behind", which is the
+  # difference between a system under load and a system that is failing.
+  - job_name: kafka-exporter
+    scrape_interval: 10s
+    static_configs:
+      - targets: ["kafka-exporter:9308"]
+
+  - job_name: postgres-exporter
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+
+  - job_name: cadvisor
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["cadvisor:8080"]
+
+  - job_name: node-exporter
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["node-exporter:9100"]

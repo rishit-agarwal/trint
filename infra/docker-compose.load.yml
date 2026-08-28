@@ -1,0 +1,63 @@
+# ============================================================================
+# Load generation and chaos tooling. Compose with the core stack:
+#
+#   docker compose -f infra/docker-compose.yml \
+#                  -f infra/docker-compose.observability.yml \
+#                  -f infra/docker-compose.load.yml --env-file .env \
+#                  run --rm k6 run /scripts/lt-02-steady.js
+#
+# Kept in a separate file because it is not part of the running system. Nothing
+# here should be up during ordinary operation, and on a memory-constrained host
+# these containers compete directly with the system under test.
+# ============================================================================
+
+name: nostro
+
+networks:
+  tip:
+    external: false
+
+services:
+
+  # k6 writes its own client-side metrics to Prometheus via remote-write, so the
+  # generator's view and the server's view land on the same dashboards and the
+  # same time axis. Comparing them is how you tell "the system is slow" from
+  # "the generator could not keep up".
+  k6:
+    image: grafana/k6:0.55.0
+    container_name: tip-k6
+    networks: [tip]
+    profiles: [load]
+    environment:
+      K6_PROMETHEUS_RW_SERVER_URL: http://prometheus:9090/api/v1/write
+      K6_PROMETHEUS_RW_TREND_STATS: "p(50),p(95),p(99),max"
+      K6_OUT: experimental-prometheus-rw
+      TARGET: http://replay-producer:8081
+    volumes:
+      - ../loadtest:/scripts:ro
+      - ../loadtest/fixtures:/fixtures:ro
+    deploy:
+      resources:
+        limits:
+          # Capped deliberately. An uncapped generator on the same host as the
+          # system under test will happily consume the cores the services need,
+          # and then the measurement is of the contention rather than the system.
+          memory: 512m
+          cpus: "1.0"
+
+  # Network fault injection for CE-08. Pumba manipulates the container's traffic
+  # control rules, so it needs the Docker socket.
+  #
+  # On Docker Desktop for Windows the socket path needs the doubled leading
+  # slash -- //var/run/docker.sock -- or the path is mangled by MSYS path
+  # translation and pumba reports a connection error that looks like a daemon
+  # problem rather than a path problem.
+  pumba:
+    image: gaiaadm/pumba:0.10.1
+    container_name: tip-pumba
+    networks: [tip]
+    profiles: [chaos]
+    volumes:
+      - //var/run/docker.sock:/var/run/docker.sock
+    # Overridden per experiment by scripts/chaos/*.sh.
+    command: ["--help"]
