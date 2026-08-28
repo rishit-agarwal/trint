@@ -1,0 +1,448 @@
+# Nostro — Transaction Integrity Platform
+
+An event-driven transaction processing platform (Spring Boot · Kafka · Postgres) that enforces
+core-banking correctness guarantees end to end, with a fraud model served in-process via ONNX
+Runtime — load-tested to breakpoint and chaos-tested under induced failure.
+
+> **The deliverable is not "a repo that runs."** It is a repo that runs *plus a measured evidence
+> pack* — throughput ceiling, p99 latency, consumer-lag recovery curve, DLQ rate, reconciliation
+> accuracy — where every claim survives the question *"how do you know?"*
+
+---
+
+## ⚠️ Current status — Phase 1 of 9 complete
+
+| | |
+|---|---|
+| **Phase** | 1 of 9 — *Model & serving contract* ✅ |
+| **Test suite** | 30 / 30 passing |
+| **Model** | ⚠️ **Synthetic data only** — real dataset not yet ingested |
+| **Services** | None built yet (Phases 2–5) |
+| **Evidence pack** | Empty — nothing measured yet |
+
+**No performance or model quality number in this README has been measured on real data.**
+The results tables below are deliberately blank. Blank cells stay blank until measured — no
+estimates, ever.
+
+---
+
+## Why this project exists
+
+Most fraud-detection portfolio projects stop at a notebook with an ROC curve, or at a
+tutorial-grade Kafka producer/consumer pair. Neither demonstrates the thing that actually makes a
+payments pipeline hard: **the system must be correct when things fail.**
+
+- A duplicate message must not double-debit an account.
+- A crash between the DB commit and the Kafka publish must not silently lose an event.
+- A single malformed message must not wedge a partition forever.
+
+This targets that gap directly, and pairs it with a real ML component so it reads credibly to both
+a backend engineering audience and a data science audience.
+
+---
+
+## Progress tracker
+
+### ✅ Phase 0 — Prerequisites *(complete)*
+
+| Item | Status | Notes |
+|---|---|---|
+| Git repo, `.gitignore`, `.gitattributes` | ✅ | LF enforced for `*.sh`/Dockerfile — CRLF in an entrypoint fails at `exec` with an opaque error |
+| JDK 21 (Temurin) | ✅ | Machine had only JDK 11; installed 21.0.12 |
+| Python 3.12 + venv | ✅ | 3.11/3.12 launcher entries were **stale** — pointed at deleted executables. `onnxmltools` has no confirmed 3.13 support, so 3.12 was installed properly |
+| ML dependencies | ✅ | pandas 3.0.5, xgboost 3.4.1, onnxmltools 1.16, onnxruntime 1.29, skl2onnx 1.20 |
+| Kaggle API credentials | ❌ **BLOCKED** | Manual step — see [Blocked on you](#-blocked-on-you) |
+| Gradle wrapper | ⬜ | Phase 2 |
+| GNU Make | ⬜ | Phase 2 |
+
+### ✅ Phase 1 — Basic model & serving contract *(complete)*
+
+The real deliverable here is **not the AUC** — it is `feature_spec.json` plus the parity fixture,
+which every later Java decision depends on.
+
+| Item | Status | Notes |
+|---|---|---|
+| Kaggle download + identity join | ✅ code, ⬜ not run | LEFT join; identity matches only ~24% of rows and that absence is signal |
+| Temporal split 70/10/20 | ✅ | Sorted on `TransactionDT`. No shuffle, no k-fold on the time axis |
+| Thin baseline features (47) | ✅ | 11 closed-set ops, all reproducible in Java |
+| LogisticRegression baseline | ✅ | Guard rail: if XGBoost can't beat it, something is broken |
+| XGBoost (`hist`) | ✅ | `scale_pos_weight`, **no SMOTE** |
+| Evaluation metrics | ✅ | PR-AUC headline, precision@k, recall@precision, Brier, calibration. **Accuracy computed nowhere** |
+| Cost-based thresholds | ✅ | `t_review` / `t_decline` on the *validation* split |
+| ONNX export + round-trip check | ✅ | opset 15, verified to 1.49e-07 |
+| `feature_spec.json` contract | ✅ | Ordered features, encoders, thresholds, ONNX I/O metadata |
+| Parity fixture | ✅ | Raw held-out rows + expected scores, for the Java gate |
+| Generated model card | ✅ | Built from `metrics.json`; cannot drift from the run |
+| Synthetic mode | ✅ | Produces a *genuine* contract before Kaggle access exists |
+| **Train on real IEEE-CIS data** | ❌ **BLOCKED** | Needs Kaggle credentials |
+
+### ⬜ Phase 2 — Scaffold & walking skeleton
+
+Gradle multi-module build · `common-avro` schemas + codegen · Flyway migrations (including the
+`DEFERRABLE INITIALLY DEFERRED` double-entry trigger) · Compose with Kafka (KRaft) + Schema
+Registry + Postgres 16 · `kafka-init` declarative topic creation · multi-stage images
+(non-root UID 10001, read-only rootfs) · thinnest end-to-end flow: message in → balanced journal
+entry out.
+
+**Gate:** `docker compose up` healthy from cold; one message in, one balanced journal entry out.
+
+### ⬜ Phase 3 — Scoring service & the parity gate
+
+`fraud-scoring-service` · pooled `OrtSession` loaded once at boot · `FeatureAssembler` reading
+order **from the spec, never hardcoded** · batch tensor per poll · Resilience4j circuit breaker +
+bulkhead → `DEGRADED`, never drop · Kafka EOS (consume→produce).
+
+**Gate:** parity test < 1e-5 (build-failing) · ArchUnit label-leakage rule · serving latency
+targets measured.
+
+### ⬜ Phase 4 — Ledger correctness
+
+Double-entry postings · `transaction_id UNIQUE` idempotency · retry topic with backoff · DLT with
+reason headers · **transactional outbox relay** (`FOR UPDATE SKIP LOCKED`) · idempotent producer ·
+duplicate-injection control endpoint.
+
+**Gate:** duplicate injection at 5% → zero double-postings.
+
+### ⬜ Phase 5 — Audit & reconciliation
+
+Append-only `audit_log` (UPDATE/DELETE revoked at the Postgres role level, not by convention) ·
+dedupe on `(topic, partition, offset)` · `GET /reconcile`.
+
+**Gate:** full held-out replay reconciles at 100.000%.
+
+### ⬜ Phase 6 — Observability
+
+Prometheus + Grafana + kafka-exporter + postgres-exporter + cAdvisor + node-exporter · custom
+Micrometer metrics · **explicit** e2e latency buckets · four dashboards provisioned as committed
+JSON · five precisely-defined error rates · alert rules.
+
+### ⬜ Phase 7 — Load testing
+
+k6 → `POST /ingest`, remote-writing to Prometheus · LT-01…LT-06 · breakpoint defined precisely as
+*the lowest ingest rate at which consumer lag increases monotonically for 3 consecutive minutes* —
+not "the rate at which something crashed."
+
+### ⬜ Phase 8 — Chaos engineering
+
+CE-01…CE-08, each with a hypothesis and a pass criterion, run under steady load with Grafana
+annotations. CE-08 (30% induced packet loss → zero downstream duplicates) is the headline.
+
+### ⬜ Phase 9 — Evidence pack & documentation
+
+Architecture diagram · resilience table · schema-evolution demo (including a screenshotted
+registry *rejection*) · metrics with commit hash and hardware.
+
+### Out of scope
+
+Kubernetes · service mesh · real payment rails or PII · online learning · production authN/authZ ·
+autoscaling · a custom UI (Grafana *is* the UI) · Oracle Cloud deploy · multi-arch ARM64 images ·
+the separated-host contention run.
+
+---
+
+## Test suite — as it stands right now
+
+```
+$ cd ml && .venv/Scripts/python -m pytest tests/ -v
+
+tests/test_features.py::TestCanonicalKey::test_integral_float_formats_without_decimal_point PASSED
+tests/test_features.py::TestCanonicalKey::test_missing_variants_collapse_to_one_key       PASSED
+tests/test_features.py::TestCanonicalKey::test_strings_are_trimmed_and_lowercased         PASSED
+tests/test_features.py::TestCanonicalKey::test_fractional_float_keeps_precision           PASSED
+tests/test_features.py::TestCanonicalKey::test_vectorised_matches_scalar                  PASSED
+tests/test_features.py::TestSpec::test_spec_is_json_serialisable                          PASSED
+tests/test_features.py::TestSpec::test_feature_names_are_unique                           PASSED
+tests/test_features.py::TestSpec::test_declared_count_matches_actual                      PASSED
+tests/test_features.py::TestSpec::test_every_op_is_known                                  PASSED
+tests/test_features.py::TestSpec::test_every_referenced_encoder_exists                    PASSED
+tests/test_features.py::TestTransform::test_shape_and_dtype                               PASSED
+tests/test_features.py::TestTransform::test_output_is_always_finite                       PASSED
+tests/test_features.py::TestTransform::test_all_null_frame_still_produces_a_full_vector    PASSED
+tests/test_features.py::TestTransform::test_missing_column_entirely_is_tolerated          PASSED
+tests/test_features.py::TestTransform::test_rows_are_independent                          PASSED
+tests/test_features.py::TestTransform::test_batch_size_does_not_change_scores              PASSED
+tests/test_features.py::TestLeakage::test_encoders_derive_from_train_only                 PASSED
+tests/test_features.py::TestLeakage::test_label_column_is_never_a_feature_source          PASSED
+tests/test_features.py::TestLeakage::test_unseen_category_falls_back_not_crashes          PASSED
+tests/test_features.py::TestOps::test_cents_fraction                                      PASSED
+tests/test_features.py::TestOps::test_log1p                                               PASSED
+tests/test_features.py::TestOps::test_time_cyclical_wraps                                 PASSED
+tests/test_features.py::TestOps::test_one_hot_is_mutually_exclusive                       PASSED
+tests/test_features.py::TestOps::test_email_match_flags_agreement                         PASSED
+tests/test_features.py::TestOps::test_null_count_rises_with_missingness                   PASSED
+tests/test_onnx_export.py::test_conversion_succeeds                                       PASSED
+tests/test_onnx_export.py::test_input_shape_matches_spec                                  PASSED
+tests/test_onnx_export.py::test_onnx_matches_python_scores                                PASSED
+tests/test_onnx_export.py::test_probabilities_output_is_a_plain_tensor                    PASSED
+tests/test_onnx_export.py::test_batching_is_equivalent_to_single_row                      PASSED
+
+============================== 30 passed in 12.78s ==============================
+```
+
+### What each group actually guards
+
+| Group | Tests | Guards against |
+|---|---|---|
+| `TestCanonicalKey` | 5 | pandas reads `card1` as float64 (the column has NaN), so a naive `str()` yields `"1234.0"` at fit time and `"1234"` at serving time — silently routing **every** lookup to the UNSEEN bucket while the model returns plausible-looking garbage |
+| `TestSpec` | 5 | The spec surviving the JSON round trip intact — it is the only thing Java reads |
+| `TestTransform` | 6 | Shape/dtype; **no NaN or inf ever reaching the model**; a thin record still scoring; batch size not changing scores (else offline metrics describe a different system than the one serving) |
+| `TestLeakage` | 3 | Fitted state moving when data it wasn't fitted on changes; the label becoming a feature source; an unseen category crashing instead of falling back |
+| `TestOps` | 6 | Each individual transform — including that hour 23 and hour 00 are adjacent in the cyclical encoding |
+| `test_onnx_export` | 5 | That onnxmltools can convert this XGBoost version at all; that conversion doesn't change the model; that the output stays a plain `[N,2]` tensor rather than a ZipMap (which would defeat batching) |
+
+### Test suites still to be written
+
+| Suite | Phase | Purpose |
+|---|---|---|
+| `ParityTest` (Java) | 3 | **Build-failing.** Java feature assembly + ONNX vs. `expected_scores.csv`, tolerance 1e-5 |
+| `ArchitectureTest` (ArchUnit) | 3 | No reference to `labelIsFraud` from the scoring package |
+| Ledger idempotency (Testcontainers) | 4 | Duplicate `transaction_id` → suppressed, not double-posted |
+| Double-entry invariant | 4 | Deferred constraint trigger fires at COMMIT |
+| Outbox relay | 4 | `FOR UPDATE SKIP LOCKED`, at-least-once, drains after failure |
+| Reconciliation | 5 | `/reconcile` returns `mismatches: 0` |
+
+---
+
+## Repository structure
+
+Target layout. ✅ = exists now · ⬜ = planned.
+
+```
+nostro/
+├── ml/                                    ✅ Python 3.12 — model & serving contract
+│   ├── pyproject.toml                     ✅
+│   ├── src/tip_ml/
+│   │   ├── config.py                      ✅ paths, split fractions, cost ratio
+│   │   ├── data.py                        ✅ Kaggle download, identity join
+│   │   ├── split.py                       ✅ temporal 70/10/20 on TransactionDT
+│   │   ├── features.py                    ✅ 11 closed-set ops → the contract
+│   │   ├── train.py                       ✅ LR baseline + XGBoost
+│   │   ├── evaluate.py                    ✅ PR-AUC, P@k, recall@P, Brier
+│   │   ├── threshold.py                   ✅ cost-based t_review / t_decline
+│   │   ├── export_onnx.py                 ✅ opset 15 + round-trip verification
+│   │   ├── parity_fixture.py              ✅ the Java gate's input
+│   │   ├── model_card.py                  ✅ generated from metrics.json
+│   │   ├── synthetic.py                   ✅ fake data, real contract
+│   │   └── pipeline.py                    ✅ one command, end to end
+│   └── tests/                             ✅ 30 tests
+│
+├── artifacts/model/                       ✅ committed — the serving contract
+│   ├── model.onnx                         ✅ mounted read-only by the scorer
+│   ├── feature_spec.json                  ✅ ordered features, encoders, thresholds
+│   ├── metrics.json                       ✅ every measured number
+│   ├── model_card.md                      ✅ generated
+│   └── parity/
+│       ├── rows.jsonl                     ✅ held-out rows as raw source fields
+│       ├── expected_scores.csv            ✅ what Python scores them
+│       └── expected_features_head.csv     ✅ turns "scores differ" into "column 17 differs"
+│
+├── services/                              ⬜ Gradle multi-module
+│   ├── common-avro/                       ⬜ shared schemas + codegen
+│   ├── replay-producer/          :8081    ⬜ replay mode + /ingest facade
+│   ├── fraud-scoring-service/    :8082    ⬜ in-process ONNX, circuit breaker
+│   ├── ledger-service/           :8083    ⬜ double-entry + outbox relay
+│   └── audit-service/            :8084    ⬜ append-only log + /reconcile
+│
+├── infra/                                 ⬜
+│   ├── docker-compose.yml                 ⬜ kafka, schema-registry, postgres, services
+│   ├── docker-compose.observability.yml   ⬜ prometheus, grafana, exporters
+│   ├── docker-compose.load.yml            ⬜ k6, pumba
+│   ├── kafka/topics.yaml                  ⬜ declarative topic creation
+│   ├── prometheus/                        ⬜ scrape config, recording & alert rules
+│   └── grafana/provisioning/dashboards/   ⬜ four dashboards as committed JSON
+│
+├── loadtest/                              ⬜ k6 scenarios LT-01 … LT-06
+├── scripts/
+│   ├── wait-healthy.sh                    ⬜
+│   └── chaos/ce-01…ce-08.sh               ⬜
+├── docs/
+│   ├── ml.md                              ⬜ the DS framing
+│   ├── load-results.md                    ⬜ populated only from measurements
+│   ├── chaos-results.md                   ⬜
+│   └── schema-evolution.md                ⬜
+├── Makefile                               ⬜
+└── README.md                              ✅ this file
+```
+
+---
+
+## Target architecture
+
+```mermaid
+flowchart TB
+    K6["k6 load driver"] -->|HTTP POST /ingest| RP["replay-producer :8081"]
+    RP --> T1(["transactions.raw"])
+    T1 --> FS["fraud-scoring-service :8082<br/>in-process ONNX"]
+    MDL[("model.onnx<br/>read-only volume")] -.->|loaded at boot| FS
+    FS --> T2(["transactions.scored"])
+    T2 --> LS["ledger-service :8083"]
+    LS -->|same DB TX| PG[("Postgres 16<br/>ledger + outbox + audit")]
+    OR["outbox-relay<br/>(thread in ledger-service)"] -.->|polls outbox| PG
+    OR --> T5(["ledger.events"])
+    LS -->|retryable| T3(["transactions.scored.retry"])
+    T3 --> LS
+    LS -->|non-retryable| T4(["transactions.scored.DLT"])
+    T5 --> AS["audit-service :8084"]
+    T4 --> AS
+    AS --> PG
+    FS -.-> PROM["Prometheus"]
+    LS -.-> PROM
+    AS -.-> PROM
+    RP -.-> PROM
+    PROM --> GRAF["Grafana"]
+```
+
+---
+
+## Key design decisions
+
+**The ONNX graph contains the model only — never the preprocessing.**
+Feature engineering is an ordered list of closed-set ops in `feature_spec.json`, replicated in
+Java. Putting a sklearn `ColumnTransformer` inside the graph would make the Java side a black box
+and hide the exact failure this project is most at risk from: a silent column reorder produces a
+model that runs fine and scores garbage. Keeping preprocessing out means the parity gate exercises
+the Java assembler for real.
+
+**No NaNs reach the model.**
+Every op carries an explicit fill. XGBoost's native missing-value handling is better modelling,
+but it exports to ONNX as `missing_tracks_true` branch metadata — a parity landmine across
+runtimes. We trade a little model quality for a guarantee that Python and ONNX walk identical
+tree paths.
+
+**Ledger uses outbox + idempotency, not Kafka read-process-write.**
+The source PRD asks for both a Kafka read-process-write transaction *and* "never publishes to
+Kafka from the request path" — which conflict. Resolution:
+
+- `fraud-scoring-service` **is** consume→produce, so it gets genuine Kafka EOS.
+- `ledger-service` has no produce in its happy path; its output is a DB write. It uses one DB
+  transaction (journal entry + lines + outbox row), acks only after commit, and relies on
+  `journal_entries.transaction_id UNIQUE` for idempotency.
+
+*EOS covers consume→produce inside the cluster; the outbox covers the DB→Kafka boundary EOS cannot
+reach. Different failure domains.*
+
+**Accuracy is reported nowhere.**
+At a ~3.5% base rate, a model predicting "never fraud" scores 96.5%. Including that number
+anywhere invites the reader to anchor on it. ROC-AUC is computed but explicitly demoted for a
+related reason.
+
+**Spring Boot 3.5, not 4.1.**
+Boot 4 is GA, but Resilience4j's Boot 4 artifact was omitted from its BOM and remained unresolved
+as of March 2026 — and the scoring service needs circuit breaker + bulkhead.
+`resilience4j-spring-boot3` on Boot 3.5 is mature. Boot 4 is a clean later upgrade.
+
+---
+
+## Quick start
+
+### Model pipeline (works today)
+
+```bash
+cd ml
+py -3.12 -m venv .venv
+.venv/Scripts/python -m pip install -e ".[dev]"
+
+# Run the tests
+.venv/Scripts/python -m pytest tests/ -v
+
+# Build the full contract from generated data — no Kaggle needed
+.venv/Scripts/python -m tip_ml.pipeline --synthetic
+
+# Once Kaggle credentials are in place, the real thing:
+.venv/Scripts/python -m tip_ml.pipeline
+```
+
+Both modes emit the identical contract into `artifacts/model/`. Synthetic artifacts are stamped
+`"synthetic": true` and the model card carries a warning banner, so they cannot be mistaken for
+real ones.
+
+### Everything else
+
+Not built yet — Phases 2–9.
+
+---
+
+## Results
+
+### Model quality — **not yet measured on real data**
+
+| Metric | Value | Conditions |
+|---|---|---|
+| PR-AUC | — | held-out final 20%, n = — |
+| Precision @ recall 0.60 | — | threshold = — |
+| Recall @ precision 0.50 | — | |
+| Recall @ precision 0.90 | — | |
+| Precision@100 / @500 / @1000 | — / — / — | |
+| Brier score | — | |
+
+### Performance — **not yet measured**
+
+| Metric | Value | Conditions |
+|---|---|---|
+| Sustained throughput | — msg/s | LT-02, `full` profile, 6 partitions |
+| Breakpoint | — msg/s | LT-03, lag-growth definition |
+| e2e p50 / p95 / p99 | — / — / — ms | at sustained rate |
+| Inference p99 (in-process) | — ms | batch size — |
+| Consumer lag recovery | — s | after CE-01, from — peak lag |
+| Reconciliation accuracy | — % | full held-out replay, n = — |
+
+Hardware: — · Commit: — · Date: —
+
+### What *has* been verified
+
+| Check | Result |
+|---|---|
+| ML test suite | **30 / 30 passing** |
+| ONNX round-trip fidelity | **max abs diff 1.49e-07** over 5,000 rows (tolerance 1e-6) |
+| onnxmltools 1.16 ↔ xgboost 3.4.1 | Converts cleanly at opset 15 |
+| ONNX output shape | Plain `[N, 2]` float32 tensor — no ZipMap |
+| Batched vs per-record inference | Identical scores |
+| Feature count | 47, across 11 distinct ops |
+
+<details>
+<summary>Synthetic-data sanity numbers (meaningless as model quality — expand only if curious)</summary>
+
+Produced by `--synthetic` on 40,000 generated rows. These exist solely to prove the pipeline
+executes end to end. **They describe a made-up distribution and must never be quoted.**
+
+| | |
+|---|---|
+| XGBoost PR-AUC | 0.1147 |
+| LR baseline PR-AUC | 0.0882 |
+| Lift over baseline | 1.30× |
+| Splits | 28,000 / 4,000 / 8,000 |
+
+</details>
+
+---
+
+## 🚧 Blocked on you
+
+Training on real data needs Kaggle API access, which cannot be automated:
+
+1. Create a Kaggle account
+2. Open **https://www.kaggle.com/c/ieee-fraud-detection/rules** and **accept the competition
+   rules** — without this the API returns a 403 whose message does not mention rules
+3. *Account → Settings → API → Create New Token*
+4. Save the downloaded file to `~/.kaggle/kaggle.json`
+   (Windows: `C:\Users\<you>\.kaggle\kaggle.json`)
+
+Then `python -m tip_ml.pipeline` retrains on the real 590k rows against the identical contract, and
+the Results tables above start filling in.
+
+---
+
+## Dataset
+
+**IEEE-CIS Fraud Detection** (Kaggle) — ~590k transactions, ~3.5% positive rate, 434 columns
+across `train_transaction` and `train_identity`, joined on `TransactionID`.
+
+Only the labelled `train_*` files are used; the competition's `test_*` files have no labels. Our
+held-out set is the final 20% of the labelled data **by time**, which is exactly what the replay
+producer streams.
+
+---
+
+## Licence
+
+Not yet specified.
