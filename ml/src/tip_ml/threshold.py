@@ -52,6 +52,24 @@ def select(y_true: np.ndarray, scores: np.ndarray,
     y_true = np.asarray(y_true).astype(int)
     scores = np.asarray(scores).astype(float)
 
+    # A split with no positives cannot inform a threshold, and sklearn does not
+    # stop you: precision_recall_curve merely warns and select() would return a
+    # confident-looking number derived from nothing. These thresholds drive real
+    # ledger postings, so refuse rather than emit a fabricated one.
+    positives = int(y_true.sum())
+    if positives == 0:
+        raise ValueError(
+            "Cannot select thresholds: the split contains no positive labels. "
+            "Any threshold derived from it would be arbitrary, and these "
+            "thresholds decide ledger postings. Check the split boundaries."
+        )
+    if positives < 30:
+        log.warning(
+            "Only %d positive labels in the threshold-selection split. The "
+            "chosen thresholds will be unstable; treat them as provisional.",
+            positives,
+        )
+
     precision, _recall, thresholds = precision_recall_curve(y_true, scores)
     if len(thresholds) == 0:
         raise ValueError("Degenerate scores: precision_recall_curve produced no thresholds.")

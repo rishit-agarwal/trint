@@ -15,7 +15,7 @@ Runtime — load-tested to breakpoint and chaos-tested under induced failure.
 | | |
 |---|---|
 | **Phase** | 1 of 9 complete · Phase 2 in progress |
-| **Test suite** | 35 / 35 passing (30 Python · 5 Java) |
+| **Test suite** | **135 / 135 passing** (111 Python · 24 Java) · [details](docs/testing.md) |
 | **Model** | ✅ Trained on real IEEE-CIS data — **PR-AUC 0.4633**, 2.59× the baseline |
 | **Services** | None built yet (Phases 2–5) |
 | **Evidence pack** | Model quality measured · throughput / latency / chaos **not yet** |
@@ -148,68 +148,40 @@ the separated-host contention run.
 
 ---
 
-## Test suite — as it stands right now
+## Test suite
 
-```
-$ cd ml && .venv/Scripts/python -m pytest tests/ -v
+**135 tests, all passing.** Full breakdown in [docs/testing.md](docs/testing.md).
 
-tests/test_features.py::TestCanonicalKey::test_integral_float_formats_without_decimal_point PASSED
-tests/test_features.py::TestCanonicalKey::test_missing_variants_collapse_to_one_key       PASSED
-tests/test_features.py::TestCanonicalKey::test_strings_are_trimmed_and_lowercased         PASSED
-tests/test_features.py::TestCanonicalKey::test_fractional_float_keeps_precision           PASSED
-tests/test_features.py::TestCanonicalKey::test_vectorised_matches_scalar                  PASSED
-tests/test_features.py::TestSpec::test_spec_is_json_serialisable                          PASSED
-tests/test_features.py::TestSpec::test_feature_names_are_unique                           PASSED
-tests/test_features.py::TestSpec::test_declared_count_matches_actual                      PASSED
-tests/test_features.py::TestSpec::test_every_op_is_known                                  PASSED
-tests/test_features.py::TestSpec::test_every_referenced_encoder_exists                    PASSED
-tests/test_features.py::TestTransform::test_shape_and_dtype                               PASSED
-tests/test_features.py::TestTransform::test_output_is_always_finite                       PASSED
-tests/test_features.py::TestTransform::test_all_null_frame_still_produces_a_full_vector    PASSED
-tests/test_features.py::TestTransform::test_missing_column_entirely_is_tolerated          PASSED
-tests/test_features.py::TestTransform::test_rows_are_independent                          PASSED
-tests/test_features.py::TestTransform::test_batch_size_does_not_change_scores              PASSED
-tests/test_features.py::TestLeakage::test_encoders_derive_from_train_only                 PASSED
-tests/test_features.py::TestLeakage::test_label_column_is_never_a_feature_source          PASSED
-tests/test_features.py::TestLeakage::test_unseen_category_falls_back_not_crashes          PASSED
-tests/test_features.py::TestOps::test_cents_fraction                                      PASSED
-tests/test_features.py::TestOps::test_log1p                                               PASSED
-tests/test_features.py::TestOps::test_time_cyclical_wraps                                 PASSED
-tests/test_features.py::TestOps::test_one_hot_is_mutually_exclusive                       PASSED
-tests/test_features.py::TestOps::test_email_match_flags_agreement                         PASSED
-tests/test_features.py::TestOps::test_null_count_rises_with_missingness                   PASSED
-tests/test_onnx_export.py::test_conversion_succeeds                                       PASSED
-tests/test_onnx_export.py::test_input_shape_matches_spec                                  PASSED
-tests/test_onnx_export.py::test_onnx_matches_python_scores                                PASSED
-tests/test_onnx_export.py::test_probabilities_output_is_a_plain_tensor                    PASSED
-tests/test_onnx_export.py::test_batching_is_equivalent_to_single_row                      PASSED
-
-============================== 30 passed in 12.78s ==============================
+```bash
+cd ml && .venv/Scripts/python -m pytest tests/ -v     # 111 passed
+./gradlew test                                        #  24 passed
+./scripts/verify-stack.sh                             #  18 passed, 0 failed
 ```
 
-```
-$ ./gradlew :services:common-avro:test
+| Layer | Suite | Tests | Runs against |
+|---|---|---|---|
+| Feature engineering | `test_features.py` | 25 | — |
+| ONNX conversion | `test_onnx_export.py` | 5 | real onnxmltools + xgboost |
+| **Committed contract** | `test_artifacts.py` | 26 | the actual `artifacts/model/` files |
+| Metrics | `test_evaluate.py` | 20 | — |
+| Thresholds | `test_threshold.py` | 15 | — |
+| Kaggle auth | `test_kaggle_auth.py` | 20 | — (no network) |
+| Avro wire format | `SchemaRoundTripTest` | 5 | generated Avro classes |
+| **Database schema** | `MigrationSchemaTest` | 19 | **real Postgres 16** (Testcontainers) |
+| Deployed topology | `verify-stack.sh` | 18 | the running compose stack |
 
-SchemaRoundTripTest > RawTransaction survives a binary round trip, nulls inside maps included PASSED
-SchemaRoundTripTest > ScoredTransaction carries a null score when DEGRADED                    PASSED
-SchemaRoundTripTest > LedgerEvent carries balanced double-entry lines                         PASSED
-SchemaRoundTripTest > Strings generate as java.lang.String, not Avro Utf8                     PASSED
-SchemaRoundTripTest > timestamp-millis maps to java.time.Instant                              PASSED
+Two deliberate choices shape this. The database tests run against **real Postgres via
+Testcontainers**, not H2 — a `DEFERRABLE` constraint trigger and role privileges do not exist in
+an in-memory substitute, so testing against one would let the suite pass while the real invariants
+went unverified. And the parity fixture holds **raw source fields**, not a pre-assembled tensor,
+so the test exercises the feature assembler rather than just ONNX Runtime.
 
-BUILD SUCCESSFUL
-```
+### Bugs the suite has already caught
 
-### What each group actually guards
-
-| Group | Tests | Guards against |
-|---|---|---|
-| `TestCanonicalKey` | 5 | pandas reads `card1` as float64 (the column has NaN), so a naive `str()` yields `"1234.0"` at fit time and `"1234"` at serving time — silently routing **every** lookup to the UNSEEN bucket while the model returns plausible-looking garbage |
-| `TestSpec` | 5 | The spec surviving the JSON round trip intact — it is the only thing Java reads |
-| `TestTransform` | 6 | Shape/dtype; **no NaN or inf ever reaching the model**; a thin record still scoring; batch size not changing scores (else offline metrics describe a different system than the one serving) |
-| `TestLeakage` | 3 | Fitted state moving when data it wasn't fitted on changes; the label becoming a feature source; an unseen category crashing instead of falling back |
-| `TestOps` | 6 | Each individual transform — including that hour 23 and hour 00 are adjacent in the cyclical encoding |
-| `test_onnx_export` | 5 | That onnxmltools can convert this XGBoost version at all; that conversion doesn't change the model; that the output stays a plain `[N,2]` tensor rather than a ZipMap (which would defeat batching) |
-| `SchemaRoundTripTest` | 5 | The Avro wire format — including that a `null` *inside* a nullable-union map survives as present-but-null rather than vanishing, and that `DEGRADED` can carry a null score (the pipeline must never drop a transaction because the model is unhealthy) |
+Six real defects, each found by a test rather than by luck — including that **Avro 1.12 added a
+class-security validator** that would have crash-looped every service container at runtime, and
+that `threshold.select()` would silently emit ledger-driving thresholds from a split containing
+**zero fraud labels**. Full list in [docs/testing.md](docs/testing.md#bugs-the-suite-has-already-caught).
 
 ### Test suites still to be written
 
@@ -217,10 +189,13 @@ BUILD SUCCESSFUL
 |---|---|---|
 | `ParityTest` (Java) | 3 | **Build-failing.** Java feature assembly + ONNX vs. `expected_scores.csv`, tolerance 1e-5 |
 | `ArchitectureTest` (ArchUnit) | 3 | No reference to `labelIsFraud` from the scoring package |
-| Ledger idempotency (Testcontainers) | 4 | Duplicate `transaction_id` → suppressed, not double-posted |
-| Double-entry invariant | 4 | Deferred constraint trigger fires at COMMIT |
-| Outbox relay | 4 | `FOR UPDATE SKIP LOCKED`, at-least-once, drains after failure |
+| Ledger consumer integration | 4 | Duplicate suppression, retry/DLT routing, outbox relay drain under load |
 | Reconciliation | 5 | `/reconcile` returns `mismatches: 0` |
+| Chaos CE-01…CE-08 | 8 | Each with a hypothesis and a pass criterion |
+
+The double-entry invariant, idempotency constraint and outbox atomicity are already covered by
+`MigrationSchemaTest` against real Postgres; what remains for Phase 4 is the *service* behaviour
+around them — catching the constraint violation, counting it, and acking.
 
 ---
 
@@ -279,6 +254,7 @@ nostro/
 │
 ├── loadtest/                              ⬜ k6 scenarios LT-01 … LT-06
 ├── scripts/
+│   ├── verify-stack.sh                    ✅ 18 topology assertions
 │   ├── wait-healthy.sh                    ⬜
 │   └── chaos/ce-01…ce-08.sh               ⬜
 ├── docs/
@@ -543,6 +519,7 @@ perfectly good token.
 | Document | Covers |
 |---|---|
 | [docs/database.md](docs/database.md) | Ledger schema, the deferred constraint trigger, the outbox pattern, append-only enforcement, and the verification run behind each claim |
+| [docs/testing.md](docs/testing.md) | The 135-test suite, what each layer defends, the six bugs it has caught, and where a strict assertion would have been the wrong one |
 | [docs/infrastructure.md](docs/infrastructure.md) | Compose stack, Kafka KRaft listeners, topic declarations, startup ordering, Windows/Docker Desktop notes |
 | [artifacts/model/model_card.md](artifacts/model/model_card.md) | Dataset, split, metrics, thresholds, limitations — generated from `metrics.json`, so it cannot drift |
 
