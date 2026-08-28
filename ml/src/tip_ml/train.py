@@ -39,7 +39,11 @@ log = logging.getLogger(__name__)
 
 XGB_PARAMS: dict[str, Any] = {
     "tree_method": "hist",
-    "n_estimators": 400,
+    # Deliberately high. This is a ceiling, not a target: early_stopping_rounds
+    # below decides where training actually ends. The first real run capped out
+    # at 399/400 with validation AUC-PR still rising, which meant the cap was
+    # choosing the model rather than the validation curve.
+    "n_estimators": 3000,
     "max_depth": 6,
     "learning_rate": 0.05,
     "subsample": 0.8,
@@ -101,8 +105,10 @@ def train(splits: dict[str, Any] | None = None,
     log.info("Training logistic regression baseline...")
     scaler = StandardScaler().fit(X_train)
     lr = LogisticRegression(
-        penalty="l2", C=1.0, class_weight="balanced",
-        max_iter=1000, random_state=config.RANDOM_SEED, n_jobs=-1,
+        # l1_ratio=0 is L2, expressed the way sklearn >= 1.8 wants it; `penalty`
+        # is deprecated and `n_jobs` no longer has any effect here.
+        l1_ratio=0.0, C=1.0, class_weight="balanced",
+        max_iter=1000, random_state=config.RANDOM_SEED,
     )
     lr.fit(scaler.transform(X_train), y_train)
     lr_test_scores = lr.predict_proba(scaler.transform(X_test))[:, 1]

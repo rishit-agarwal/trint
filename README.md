@@ -10,19 +10,19 @@ Runtime — load-tested to breakpoint and chaos-tested under induced failure.
 
 ---
 
-## ⚠️ Current status — Phase 1 of 9 complete
+## Current status
 
 | | |
 |---|---|
 | **Phase** | 1 of 9 complete · Phase 2 in progress |
 | **Test suite** | 35 / 35 passing (30 Python · 5 Java) |
-| **Model** | ⚠️ **Synthetic data only** — real dataset not yet ingested |
+| **Model** | ✅ Trained on real IEEE-CIS data — **PR-AUC 0.4633**, 2.59× the baseline |
 | **Services** | None built yet (Phases 2–5) |
-| **Evidence pack** | Empty — nothing measured yet |
+| **Evidence pack** | Model quality measured · throughput / latency / chaos **not yet** |
 
-**No performance or model quality number in this README has been measured on real data.**
-The results tables below are deliberately blank. Blank cells stay blank until measured — no
-estimates, ever.
+Model-quality numbers below are measured on the held-out final 20%. Every **performance** number
+— throughput, p99 latency, lag recovery, reconciliation — is still blank, and stays blank until
+the services exist and the load tests actually run. No estimates, ever.
 
 ---
 
@@ -51,7 +51,7 @@ a backend engineering audience and a data science audience.
 | JDK 21 (Temurin) | ✅ | Machine had only JDK 11; installed 21.0.12 |
 | Python 3.12 + venv | ✅ | 3.11/3.12 launcher entries were **stale** — pointed at deleted executables. `onnxmltools` has no confirmed 3.13 support, so 3.12 was installed properly |
 | ML dependencies | ✅ | pandas 3.0.5, xgboost 3.4.1, onnxmltools 1.16, onnxruntime 1.29, skl2onnx 1.20 |
-| Kaggle API credentials | ❌ **BLOCKED** | Manual step — see [Blocked on you](#-blocked-on-you) |
+| Kaggle API credentials | ✅ | Token in the repo-root `.env`; rules accepted. Client 2.2.x needs a single `KAGGLE_API_TOKEN`, not the legacy username + key pair |
 | Gradle wrapper | ✅ | 8.14, committed. The `Gradle.Gradle` winget package does not exist, so bootstrapped from the official distribution |
 | GNU Make | ✅ | 3.81 |
 
@@ -62,19 +62,19 @@ which every later Java decision depends on.
 
 | Item | Status | Notes |
 |---|---|---|
-| Kaggle download + identity join | ✅ code, ⬜ not run | LEFT join; identity matches only ~24% of rows and that absence is signal |
+| Kaggle download + identity join | ✅ | LEFT join; identity matches only ~24% of rows and that absence is signal |
 | Temporal split 70/10/20 | ✅ | Sorted on `TransactionDT`. No shuffle, no k-fold on the time axis |
 | Thin baseline features (47) | ✅ | 11 closed-set ops, all reproducible in Java |
 | LogisticRegression baseline | ✅ | Guard rail: if XGBoost can't beat it, something is broken |
 | XGBoost (`hist`) | ✅ | `scale_pos_weight`, **no SMOTE** |
 | Evaluation metrics | ✅ | PR-AUC headline, precision@k, recall@precision, Brier, calibration. **Accuracy computed nowhere** |
 | Cost-based thresholds | ✅ | `t_review` / `t_decline` on the *validation* split |
-| ONNX export + round-trip check | ✅ | opset 15, verified to 1.49e-07 |
+| ONNX export + round-trip check | ✅ | opset 15, verified to 7.75e-07 on the real model |
 | `feature_spec.json` contract | ✅ | Ordered features, encoders, thresholds, ONNX I/O metadata |
 | Parity fixture | ✅ | Raw held-out rows + expected scores, for the Java gate |
 | Generated model card | ✅ | Built from `metrics.json`; cannot drift from the run |
 | Synthetic mode | ✅ | Produces a *genuine* contract before Kaggle access exists |
-| **Train on real IEEE-CIS data** | ❌ **BLOCKED** | Needs Kaggle credentials |
+| **Train on real IEEE-CIS data** | ✅ | 590,540 rows · PR-AUC 0.4633 · see [Results](#results) |
 
 ### 🔨 Phase 2 — Scaffold & walking skeleton *(in progress)*
 
@@ -374,7 +374,7 @@ py -3.12 -m venv .venv
 # Build the full contract from generated data — no Kaggle needed
 .venv/Scripts/python -m tip_ml.pipeline --synthetic
 
-# Once Kaggle credentials are in place, the real thing:
+# The real thing (needs a Kaggle token in .env -- see Reproducing the model)
 .venv/Scripts/python -m tip_ml.pipeline
 ```
 
@@ -390,16 +390,86 @@ Not built yet — Phases 2–9.
 
 ## Results
 
-### Model quality — **not yet measured on real data**
+Measured on the held-out final 20% by time (n = 118,109 · 4,064 positives · 3.44% base rate).
 
-| Metric | Value | Conditions |
+Model version `xgb-thin-20260828-6d23e07` · IEEE-CIS · splits 413,378 / 59,053 / 118,109.
+
+### Model quality
+
+| Metric | XGBoost | LR baseline |
 |---|---|---|
-| PR-AUC | — | held-out final 20%, n = — |
-| Precision @ recall 0.60 | — | threshold = — |
-| Recall @ precision 0.50 | — | |
-| Recall @ precision 0.90 | — | |
-| Precision@100 / @500 / @1000 | — / — / — | |
-| Brier score | — | |
+| **PR-AUC** (headline) | **0.4633** | 0.1788 |
+| Brier score | 0.0503 | 0.1790 |
+| ROC-AUC *(demoted)* | 0.8922 | 0.8007 |
+
+XGBoost PR-AUC is **2.59×** the logistic-regression baseline.
+
+| Review-queue quality | |
+|---|---|
+| Precision@100 | **0.920** |
+| Precision@500 | 0.894 |
+| Precision@1000 | 0.869 |
+
+| Recall at fixed precision | Recall | Threshold |
+|---|---|---|
+| precision ≥ 0.50 | 0.4269 | 0.7589 |
+| precision ≥ 0.90 | 0.1550 | 0.9888 |
+
+**Accuracy is not reported.** At a 3.44% base rate, "never fraud" scores 96.56%.
+
+### An honest note on early stopping
+
+The first run capped at 400 boosting rounds with validation AUC-PR still climbing, so the cap
+— not the validation curve — was choosing the model. Raising the ceiling to 3,000 let early
+stopping actually decide, and it selected **1,417 rounds**. The result is instructive:
+
+| | 400 rounds (capped) | 1,417 rounds (early-stopped) |
+|---|---|---|
+| Validation PR-AUC | 0.5579 | **0.5927** |
+| **Test PR-AUC** | **0.4699** | 0.4633 |
+| Brier | 0.0777 | **0.0503** |
+| Precision@100 | 0.890 | **0.920** |
+
+More rounds improved validation PR-AUC and produced a better-calibrated, better-ranked model at
+the top of the queue — while *slightly reducing* test PR-AUC. That gap is the temporal split
+doing its job: validation sits immediately after train in time, test is the later 20%, and fraud
+patterns drift between the two windows. A validation-optimal model is not automatically
+test-optimal, and the 0.129 validation-to-test gap is the size of that drift.
+
+**The 400-round model is not adopted despite scoring higher on test.** Choosing the round count
+because it scores better on the held-out set *is* test-set selection — precisely the leakage the
+temporal split exists to prevent. The reported model is the one validation chose, and the test
+number is whatever it turns out to be.
+
+### Serving
+
+| Check | Result |
+|---|---|
+| ONNX round-trip fidelity | **max abs diff 7.75e-07** over 5,000 rows (tolerance 1e-6) |
+| ONNX output shape | Plain `[N, 2]` float32 tensor — no ZipMap |
+| Batched vs per-record inference | Identical scores |
+| Model size | 1.3 MB, opset 15 |
+| Parity fixture | 10,000 held-out rows · 35 raw source fields each |
+| Feature count | 47, across 11 distinct ops |
+| Test suites | **35 / 35 passing** (30 Python · 5 Java) |
+
+### Decision thresholds
+
+| Threshold | Value | Basis |
+|---|---|---|
+| `t_review` | 0.058224 | Minimises `100·FN + 1·FP` on validation |
+| `t_decline` | 0.969012 | First point sustaining precision ≥ 0.90 |
+
+At `t_review` the model flags **40.2% of traffic** at precision 0.079 for recall 0.920
+(TP 3,740 · FP 43,760 · FN 324).
+
+That review queue is operationally absurd — nobody manually reviews four transactions in ten —
+and it is the 100:1 false-negative-to-false-positive cost ratio behaving exactly as instructed.
+The ratio is **an assumption, not a measurement**; in a real deployment it comes from the business
+(chargeback cost, recovery rate, analyst-hours per review, the lifetime cost of a false decline).
+It is left visible rather than quietly tuned to a flattering number, because the number it
+produces is the honest consequence of the stated assumption. Substitute a real ratio in
+`tip_ml/config.py` and re-run `tip_ml.threshold`.
 
 ### Performance — **not yet measured**
 
@@ -414,60 +484,31 @@ Not built yet — Phases 2–9.
 
 Hardware: — · Commit: — · Date: —
 
-### What *has* been verified
-
-| Check | Result |
-|---|---|
-| ML test suite | **30 / 30 passing** |
-| ONNX round-trip fidelity | **max abs diff 1.49e-07** over 5,000 rows (tolerance 1e-6) |
-| onnxmltools 1.16 ↔ xgboost 3.4.1 | Converts cleanly at opset 15 |
-| ONNX output shape | Plain `[N, 2]` float32 tensor — no ZipMap |
-| Batched vs per-record inference | Identical scores |
-| Feature count | 47, across 11 distinct ops |
-
-<details>
-<summary>Synthetic-data sanity numbers (meaningless as model quality — expand only if curious)</summary>
-
-Produced by `--synthetic` on 40,000 generated rows. These exist solely to prove the pipeline
-executes end to end. **They describe a made-up distribution and must never be quoted.**
-
-| | |
-|---|---|
-| XGBoost PR-AUC | 0.1147 |
-| LR baseline PR-AUC | 0.0882 |
-| Lift over baseline | 1.30× |
-| Splits | 28,000 / 4,000 / 8,000 |
-
-</details>
+These stay blank until the services exist and the load tests actually run.
 
 ---
 
-## 🚧 Blocked on you
+## Reproducing the model
 
-Training on real data needs Kaggle API access. Obtaining a token requires a browser and cannot be
-automated, but the credentials live in the repo, not your home directory:
-
-```bash
-cp .env.example .env
-```
-
-1. Create a Kaggle account
-2. Open **https://www.kaggle.com/c/ieee-fraud-detection/rules** and **accept the competition
-   rules** — without this the API returns a 403 whose message never mentions rules
-3. *Settings → API → Create New Token* — this downloads a `kaggle.json`
-4. Copy its two values into `.env`:
-   ```
-   KAGGLE_USERNAME=your-username
-   KAGGLE_KEY=your-api-key
-   ```
-
-Then verify, before spending 1.2 GB of download on it:
+Nothing is blocked. To retrain from scratch on another machine:
 
 ```bash
-cd ml && .venv/Scripts/python -m tip_ml.check_kaggle
+cp .env.example .env          # then paste your Kaggle token into KAGGLE_API_TOKEN
+cd ml
+py -3.12 -m venv .venv
+.venv/Scripts/python -m pip install -e ".[dev]"
+
+.venv/Scripts/python -m tip_ml.check_kaggle   # verify access first
+.venv/Scripts/python -m tip_ml.pipeline       # download -> split -> train -> ONNX -> parity
 ```
 
-It checks four things independently:
+Add `--synthetic` to build the identical contract from generated data with no Kaggle account at
+all — useful for CI, or for working on the Java side without a 1.2 GB download.
+
+### Kaggle access, and two traps
+
+Getting a token requires a browser, but the credentials then live in the repo-root `.env`, not
+your home directory. `check_kaggle` verifies four things independently:
 
 | Stage | Failure | Actual cause |
 |---|---|---|
@@ -476,36 +517,22 @@ It checks four things independently:
 | File listing | **401** | Token wrong, revoked, or in the wrong variable |
 | **Download authorised** | **403** | Competition rules not accepted — *credentials are fine* |
 
-Two traps worth knowing, both of which produce a confidently wrong "everything is fine":
+Both traps produce a confidently wrong "everything is fine":
 
 - `KaggleApi.authenticate()` performs **no round trip**. It only loads credentials and succeeds
   with a completely invalid token, so it can never be treated as verification.
 - **Listing competition files does not require accepting the rules.** File metadata is public, so
   a listing-based check returns 200 for an account that has never accepted them — and the
-  download then fails afterwards, long after the credentials were declared good. Only attempting
-  the download tests authorisation, which is what the fourth stage does (streamed and closed
-  immediately, so it costs a redirect rather than a gigabyte).
+  download fails afterwards, long after the credentials were declared good. Only the fourth stage
+  actually probes the download endpoint (streamed and closed immediately, so success costs a
+  redirect rather than a gigabyte).
 
-### Credential variable
-
-The current Kaggle client (2.2.x) uses a **single opaque token** (`KAGGLE_API_TOKEN`), not the
-older username + 32-hex-key pair. A new-style token left in `KAGGLE_KEY` is promoted automatically
-so an existing setup keeps working. This is worth flagging because the failure misleads: such a
-token still authenticates against the legacy REST host (`HTTP 200` from `www.kaggle.com/api/v1`)
-while the 2.2.x client's calls to `api.kaggle.com` return **401** — which reads like a bad key and
-tempts you to regenerate a perfectly good token.
-
-Then `python -m tip_ml.pipeline` retrains on the real 590k rows against the identical contract, and
-the Results tables above start filling in.
-
-### Why `.env` rather than a file in your home directory
-
-Credentials resolve in precedence order: **real environment variables** (how CI should inject
-them) → **repo-root `.env`** → **the Kaggle CLI's own default location** (still supported).
-The `.env` route is recommended because it keeps the project self-contained, and Docker Compose
-reads a root-level `.env` natively — so the same file feeds Postgres, Kafka and Grafana settings
-from Phase 2 onward. `.env` is gitignored; `.env.example` is committed so the required variables
-are discoverable without leaking anything.
+The current client (2.2.x) also uses a **single opaque token** (`KAGGLE_API_TOKEN`), not the older
+username + 32-hex-key pair. A new-style token left in `KAGGLE_KEY` is promoted automatically. This
+is worth flagging because the failure misleads: such a token still authenticates against the
+legacy REST host (`HTTP 200` from `www.kaggle.com/api/v1`) while the 2.2.x client's calls to
+`api.kaggle.com` return **401** — which reads like a bad key and tempts you to regenerate a
+perfectly good token.
 
 ---
 

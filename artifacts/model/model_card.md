@@ -1,18 +1,10 @@
-> [!WARNING]
-> **This model was trained on SYNTHETIC data.** The metrics below describe a
-> generated distribution, not the IEEE-CIS dataset. They exist to exercise the
-> serving contract end to end and must never be quoted in the README, a CV, or
-> anywhere else. Re-run the pipeline against the real dataset before reporting
-> anything.
-
-
 # Model Card - Fraud Scoring (thin baseline)
 
-- **Model version:** `synthetic-20260827-unknown`
-- **Dataset:** synthetic
-- **Trained at:** 2026-08-27T23:42:49.671567+00:00
-- **Git SHA:** `unknown`
-- **Algorithm:** XGBoost (`hist`), 50 boosting rounds at best iteration, `scale_pos_weight`=21.19
+- **Model version:** `xgb-thin-20260828-6d23e07`
+- **Dataset:** ieee-fraud-detection
+- **Trained at:** 2026-08-28T07:00:56.157037+00:00
+- **Git SHA:** `6d23e07`
+- **Algorithm:** XGBoost (`hist`), 1417 boosting rounds at best iteration, `scale_pos_weight`=27.43
 
 ## Data and split
 
@@ -20,50 +12,50 @@ Temporal split on `TransactionDT`, sorted ascending, cut 70 / 10 / 20. No shuffl
 
 | Split | Rows | Purpose |
 |---|---|---|
-| Train | 28,000 | Fit encoders and model |
-| Validation | 4,000 | Early stopping, threshold selection |
-| Test | 8,000 | Held out; streamed by the replay producer |
+| Train | 413,378 | Fit encoders and model |
+| Validation | 59,053 | Early stopping, threshold selection |
+| Test | 118,109 | Held out; streamed by the replay producer |
 
 ## Metrics (held-out test split)
 
 | Metric | XGBoost | LR baseline |
 |---|---|---|
-| **PR-AUC** (headline) | **0.1147** | 0.0882 |
-| Brier score | 0.16896 | 0.21665 |
-| ROC-AUC (demoted) | 0.7341 | 0.7124 |
+| **PR-AUC** (headline) | **0.4633** | 0.1788 |
+| Brier score | 0.05025 | 0.17899 |
+| ROC-AUC (demoted) | 0.8922 | 0.8007 |
 
-XGBoost PR-AUC is 1.30x the logistic-regression baseline.
+XGBoost PR-AUC is 2.59x the logistic-regression baseline.
 
-**Accuracy is deliberately not reported.** At this base rate (4.12% positive) a model predicting "never fraud" scores 95.9%, and including that number invites the reader to anchor on it. ROC-AUC is shown but demoted for a related reason: the false-positive-rate denominator is dominated by the negative class, so it stays flattering even for a poor review queue.
+**Accuracy is deliberately not reported.** At this base rate (3.44% positive) a model predicting "never fraud" scores 96.6%, and including that number invites the reader to anchor on it. ROC-AUC is shown but demoted for a related reason: the false-positive-rate denominator is dominated by the negative class, so it stays flattering even for a poor review queue.
 
 ### Recall at fixed precision
 
 | Precision floor | Recall | Threshold |
 |---|---|---|
-| 0.50 | 0.0000 | nan |
-| 0.90 | 0.0000 | nan |
+| 0.50 | 0.4269 | 0.7589 |
+| 0.90 | 0.1550 | 0.9888 |
 
 ### Precision@k (review-queue framing)
 
 | k | Precision@k |
 |---|---|
-| 100 | 0.2300 |
-| 500 | 0.1440 |
-| 1000 | 0.1200 |
+| 100 | 0.9200 |
+| 500 | 0.8940 |
+| 1000 | 0.8690 |
 
 ### At the operating (review) threshold
 
-- Threshold: `0.190363`
-- Precision 0.0482, recall 0.9697, F1 0.0919
-- Flags 6,637 of 8,000 transactions (82.96% of traffic)
-- TP 320 / FP 6,317 / FN 10
+- Threshold: `0.058224`
+- Precision 0.0787, recall 0.9203, F1 0.1451
+- Flags 47,500 of 118,109 transactions (40.22% of traffic)
+- TP 3,740 / FP 43,760 / FN 324
 
 ## Decision thresholds
 
 | Threshold | Value | Basis |
 |---|---|---|
-| `t_review` | 0.190363 | Minimises `100*FN + 1*FP` on validation |
-| `t_decline` | 0.841977 | First point sustaining precision >= 0.90 |
+| `t_review` | 0.058224 | Minimises `100*FN + 1*FP` on validation |
+| `t_decline` | 0.969012 | First point sustaining precision >= 0.90 |
 
 Mapping to ledger postings:
 
