@@ -1,0 +1,115 @@
+spring:
+  application:
+    name: fraud-scoring-service
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+
+    consumer:
+      group-id: fraud-scoring
+      auto-offset-reset: earliest
+      # Offsets are committed by the Kafka transaction, not by the client.
+      enable-auto-commit: false
+      # Only read messages from committed transactions. Without this the ledger
+      # could act on the output of a batch that later aborted.
+      isolation-level: read_committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: io.confluent.kafka.serializers.KafkaAvroDeserializer
+      properties:
+        schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8085}
+        # Deserialise into the generated classes rather than GenericRecord, so
+        # the compiler catches a schema/code mismatch instead of a ClassCastException.
+        specific.avro.reader: true
+        # One poll becomes one inference batch. 200 balances tensor efficiency
+        # against the redelivery cost when a batch fails.
+        max.poll.records: 200
+        # Generous relative to the scoring budget: a slow model should trip the
+        # circuit breaker and degrade, not trigger a rebalance storm.
+        max.poll.interval.ms: 300000
+
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: io.confluent.kafka.serializers.KafkaAvroSerializer
+      # Exactly-once for this consume->produce stage.
+      transaction-id-prefix: ${HOSTNAME:fraud-scoring}-tx-
+      acks: all
+      properties:
+        enable.idempotence: true
+        # >1 keeps throughput up; the idempotent producer preserves ordering
+        # within these regardless, which is what makes the higher value safe.
+        max.in.flight.requests.per.connection: 5
+        schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8085}
+        compression.type: snappy
+        linger.ms: 10
+
+tip:
+  scoring:
+    # Mounted read-only rather than baked into the image: swapping a model
+    # version becomes a volume change and a restart, not a rebuild.
+    model-path: ${TIP_MODEL_PATH:/models/model.onnx}
+    spec-path: ${TIP_SPEC_PATH:/models/feature_spec.json}
+    input-topic: transactions.raw
+    output-topic: transactions.scored
+    # One session per listener thread, so no thread contends on the tensor allocator.
+    session-pool-size: 3
+    # A synthetic model scores plausibly and means nothing. Starting on one is a
+    # deliberate act, not a default.
+    allow-synthetic-model: ${TIP_ALLOW_SYNTHETIC_MODEL:false}
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      onnxScoring:
+        # The breaker protects the latency budget, not the model. When it opens,
+        # transactions degrade rather than queue -- they are never dropped.
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        slow-call-duration-threshold: 2s
+        slow-call-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        register-health-indicator: true
+
+  bulkhead:
+    instances:
+      onnxScoring:
+        # Caps concurrent inference so a spike cannot exhaust the JVM. Matches
+        # the session pool: more concurrent callers than sessions would simply
+        # queue on the pool anyway.
+        max-concurrent-calls: 3
+        max-wait-duration: 2s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+  metrics:
+    tags:
+      application: fraud-scoring-service
+    distribution:
+      percentiles-histogram:
+        # Server-side histograms, so histogram_quantile() works across instances
+        # in Prometheus rather than averaging pre-computed percentiles.
+        tip_scoring_duration_seconds: true
+
+server:
+  port: 8082
+
+logging:
+  level:
+    com.tip.scoring: INFO
+    org.apache.kafka: WARN

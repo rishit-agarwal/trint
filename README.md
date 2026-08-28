@@ -15,7 +15,7 @@ Runtime — load-tested to breakpoint and chaos-tested under induced failure.
 | | |
 |---|---|
 | **Phase** | 1 of 9 complete · Phase 2 in progress |
-| **Test suite** | **166 / 166 passing** (111 Python · 55 Java) · [details](docs/testing.md) |
+| **Test suite** | **179 / 179 passing** (111 Python · 68 Java) · [details](docs/testing.md) |
 | **Model** | ✅ Trained on real IEEE-CIS data — **PR-AUC 0.4633**, 2.59× the baseline |
 | **Services** | None built yet (Phases 2–5) |
 | **Evidence pack** | Model quality measured · throughput / latency / chaos **not yet** |
@@ -103,9 +103,11 @@ which every later Java decision depends on.
 | `OnnxScorer` + session pool | ✅ | Loaded once at boot; refuses a model whose width disagrees with the spec |
 | **Parity gate (build-failing)** | ✅ | **max abs diff 8.941e-08** over 10,000 rows vs 1e-5 tolerance · **zero decision disagreements** |
 | **ArchUnit label-leakage rule** | ✅ | Verified to actually fire by writing a violating class and confirming the build broke |
-| Spring Boot app + Kafka consumer | ⬜ | |
-| Resilience4j breaker + bulkhead → `DEGRADED` | ⬜ | |
-| Serving latency measured | ⬜ | |
+| Spring Boot app + Kafka consumer | ✅ | Batch listener, transactional producer, EOS consume→produce |
+| Resilience4j breaker + bulkhead → `DEGRADED` | ✅ | 13 tests, including that a failing model **never drops a transaction** |
+| Dockerfile (non-root, read-only rootfs) | ✅ | Jammy not Alpine — ONNX Runtime links glibc |
+| **Verified end to end** | ✅ | Real message scored through live Kafka — see [docs/scoring.md](docs/scoring.md) |
+| Serving latency under load | ⬜ | Belongs to Phase 7; single cold calls are not a measurement |
 
 **Gate:** AC-03 and AC-04 — both **passing**.
 
@@ -156,11 +158,11 @@ the separated-host contention run.
 
 ## Test suite
 
-**166 tests, all passing.** Full breakdown in [docs/testing.md](docs/testing.md).
+**179 tests, all passing.** Full breakdown in [docs/testing.md](docs/testing.md).
 
 ```bash
 cd ml && .venv/Scripts/python -m pytest tests/ -v     # 111 passed
-./gradlew test                                        #  55 passed
+./gradlew test                                        #  68 passed
 ./scripts/verify-stack.sh                             #  18 passed, 0 failed
 ```
 
@@ -176,6 +178,7 @@ cd ml && .venv/Scripts/python -m pytest tests/ -v     # 111 passed
 | **Python→Java parity** | `ParityTest` | 6 | **the real ONNX model + 10,000 held-out rows** |
 | Feature assembler | `FeatureAssemblerTest` | 21 | the committed `feature_spec.json` |
 | Architecture rules | `ArchitectureTest` | 4 | compiled scoring bytecode |
+| Scoring service | `ScoringServiceTest` | 13 | the real ONNX model |
 | **Database schema** | `MigrationSchemaTest` | 19 | **real Postgres 16** (Testcontainers) |
 | Deployed topology | `verify-stack.sh` | 18 | the running compose stack |
 
@@ -248,7 +251,7 @@ nostro/
 ├── services/                              🔨 Gradle multi-module
 │   ├── common-avro/                       ✅ 4 schemas → 6 generated classes
 │   ├── replay-producer/          :8081    ⬜ replay mode + /ingest facade
-│   ├── fraud-scoring-service/    :8082    ⬜ in-process ONNX, circuit breaker
+│   ├── fraud-scoring-service/    :8082    ✅ in-process ONNX, parity gate, breaker
 │   ├── ledger-service/           :8083    🔨 SQL migrations done; service pending
 │   └── audit-service/            :8084    ⬜ append-only log + /reconcile
 │
@@ -528,6 +531,7 @@ perfectly good token.
 | Document | Covers |
 |---|---|
 | [docs/database.md](docs/database.md) | Ledger schema, the deferred constraint trigger, the outbox pattern, append-only enforcement, and the verification run behind each claim |
+| [docs/scoring.md](docs/scoring.md) | The serving contract, the parity gate, why the label never enters the service, and where EOS applies versus the outbox |
 | [docs/testing.md](docs/testing.md) | The 135-test suite, what each layer defends, the six bugs it has caught, and where a strict assertion would have been the wrong one |
 | [docs/infrastructure.md](docs/infrastructure.md) | Compose stack, Kafka KRaft listeners, topic declarations, startup ordering, Windows/Docker Desktop notes |
 | [artifacts/model/model_card.md](artifacts/model/model_card.md) | Dataset, split, metrics, thresholds, limitations — generated from `metrics.json`, so it cannot drift |
