@@ -15,6 +15,10 @@ dependencies = [
     "onnxmltools>=1.12",
     "skl2onnx>=1.17",
     "kaggle>=1.6",
+    # Loads the repo-root .env so credentials live in one gitignored file
+    # rather than in ~/.kaggle. Arrives transitively via kaggle, but this is a
+    # direct dependency now, so declare it.
+    "python-dotenv>=1.0",
     "matplotlib>=3.9",
     "joblib>=1.4",
 ]

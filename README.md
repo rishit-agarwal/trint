@@ -284,6 +284,8 @@ nostro/
 │   ├── load-results.md                    ⬜ populated only from measurements
 │   ├── chaos-results.md                   ⬜
 │   └── schema-evolution.md                ⬜
+├── .env.example                           ✅ committed template
+├── .env                                   🔒 gitignored — your credentials
 ├── Makefile                               ⬜
 └── README.md                              ✅ this file
 ```
@@ -442,17 +444,51 @@ executes end to end. **They describe a made-up distribution and must never be qu
 
 ## 🚧 Blocked on you
 
-Training on real data needs Kaggle API access, which cannot be automated:
+Training on real data needs Kaggle API access. Obtaining a token requires a browser and cannot be
+automated, but the credentials live in the repo, not your home directory:
+
+```bash
+cp .env.example .env
+```
 
 1. Create a Kaggle account
 2. Open **https://www.kaggle.com/c/ieee-fraud-detection/rules** and **accept the competition
-   rules** — without this the API returns a 403 whose message does not mention rules
-3. *Account → Settings → API → Create New Token*
-4. Save the downloaded file to `~/.kaggle/kaggle.json`
-   (Windows: `C:\Users\<you>\.kaggle\kaggle.json`)
+   rules** — without this the API returns a 403 whose message never mentions rules
+3. *Settings → API → Create New Token* — this downloads a `kaggle.json`
+4. Copy its two values into `.env`:
+   ```
+   KAGGLE_USERNAME=your-username
+   KAGGLE_KEY=your-api-key
+   ```
+
+Then verify, before spending 1.2 GB of download on it:
+
+```bash
+cd ml && .venv/Scripts/python -m tip_ml.check_kaggle
+```
+
+It checks three things independently, because Kaggle's own errors conflate them:
+
+| Stage | Failure looks like | Actual cause |
+|---|---|---|
+| Credentials present | — | Nothing in `.env`, env vars, or `~/.kaggle` |
+| Credentials valid | **401** | Wrong or revoked key |
+| Rules accepted | **403** | Rules not accepted — *the credentials are fine* |
+
+Note that `KaggleApi.authenticate()` performs no round trip — it only loads credentials and
+succeeds with a completely invalid key. Only the third stage verifies anything.
 
 Then `python -m tip_ml.pipeline` retrains on the real 590k rows against the identical contract, and
 the Results tables above start filling in.
+
+### Why `.env` rather than a file in your home directory
+
+Credentials resolve in precedence order: **real environment variables** (how CI should inject
+them) → **repo-root `.env`** → **the Kaggle CLI's own default location** (still supported).
+The `.env` route is recommended because it keeps the project self-contained, and Docker Compose
+reads a root-level `.env` natively — so the same file feeds Postgres, Kafka and Grafana settings
+from Phase 2 onward. `.env` is gitignored; `.env.example` is committed so the required variables
+are discoverable without leaking anything.
 
 ---
 

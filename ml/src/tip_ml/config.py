@@ -1,7 +1,14 @@
-"""Shared paths and constants.
+"""Shared paths, constants, and environment loading.
 
 Everything writes under the repo root so the Docker volume mount in
 `docker-compose.yml` can point at `artifacts/model` directly.
+
+Importing this module loads the repo-root `.env` into the process environment.
+Credentials therefore live in one gitignored file at the project root rather than
+in `~/.kaggle/kaggle.json`, which keeps the project self-contained and means the
+same file feeds Docker Compose (which reads a root `.env` natively). Real
+environment variables always win over `.env`, so CI can inject secrets without
+the file existing at all.
 """
 
 from __future__ import annotations
@@ -11,6 +18,28 @@ from pathlib import Path
 
 # ml/src/tip_ml/config.py -> repo root is four levels up.
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+ENV_FILE = REPO_ROOT / ".env"
+ENV_EXAMPLE = REPO_ROOT / ".env.example"
+
+
+def load_env() -> bool:
+    """Load the repo-root `.env` if present. Returns whether it was found.
+
+    `override=False` so an explicitly exported variable beats the file -- that is
+    what makes CI and one-off overrides work without editing anything.
+    """
+    if not ENV_FILE.exists():
+        return False
+    try:
+        from dotenv import load_dotenv
+    except ImportError:  # pragma: no cover - dotenv is a declared dependency
+        return False
+    load_dotenv(ENV_FILE, override=False)
+    return True
+
+
+ENV_LOADED = load_env()
 
 DATA_DIR = Path(os.environ.get("TIP_DATA_DIR", REPO_ROOT / "data"))
 RAW_DIR = DATA_DIR / "raw"

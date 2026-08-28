@@ -1,12 +1,21 @@
-"""Verify Kaggle access before spending time on a download.
+"""Verify Kaggle access before spending time on a 1.2 GB download.
 
 There are three distinct failure modes and Kaggle's own error messages do not
 separate them cleanly. The worst is the third: if you have valid credentials but
 have not accepted the competition rules, the API returns a 403 whose text says
-nothing about rules, which reads like a broken token and sends you back to
+nothing about rules, which reads like a broken token and sends you off to
 regenerate a key that was fine all along.
 
-    python -m tip_ml.check_kaggle
+Credentials are read from, in order of precedence:
+
+  1. Real environment variables (`KAGGLE_USERNAME` / `KAGGLE_KEY`) -- how CI
+     should inject them.
+  2. The repo-root `.env`, loaded by `tip_ml.config` at import. This is the
+     recommended local setup: one gitignored file at the project root, which
+     Docker Compose also reads natively.
+  3. `~/.kaggle/kaggle.json`, the Kaggle CLI's own default.
+
+Usage:  python -m tip_ml.check_kaggle
 """
 
 from __future__ import annotations
@@ -33,54 +42,99 @@ def _fail(message: str, *remedy: str) -> int:
     return 1
 
 
-def check() -> int:
-    print(f"Checking Kaggle access for '{config.KAGGLE_COMPETITION}'...\n")
+def _resolve_credentials() -> tuple[str, str] | None:
+    """Return (source, username), or None. Also populates the environment.
 
-    # --- 1. Credentials present ---
-    env_creds = bool(os.environ.get("KAGGLE_USERNAME") and os.environ.get("KAGGLE_KEY"))
-    if not CRED_PATH.exists() and not env_creds:
-        return _fail(
-            f"No credentials. Expected {CRED_PATH}",
-            f"1. Sign in, then open {TOKEN_URL}",
-            "2. Under 'API', click 'Create New Token' -- it downloads kaggle.json",
-            f"3. Move that file to {CRED_PATH}",
-        )
+    The Kaggle client reads KAGGLE_USERNAME / KAGGLE_KEY at authenticate() time,
+    so promoting kaggle.json into the environment lets one code path serve all
+    three credential sources.
+    """
+    username = os.environ.get("KAGGLE_USERNAME", "").strip()
+    key = os.environ.get("KAGGLE_KEY", "").strip()
+    if username and key:
+        source = ".env" if config.ENV_LOADED else "environment variables"
+        return source, username
 
     if CRED_PATH.exists():
         try:
             creds = json.loads(CRED_PATH.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
-            return _fail(f"{CRED_PATH} is not valid JSON: {exc}",
-                         "Re-download the token; do not edit it by hand.")
-        if not creds.get("username") or not creds.get("key"):
-            return _fail(f"{CRED_PATH} is missing 'username' or 'key'.",
-                         "Re-download the token from " + TOKEN_URL)
-        print(f"{OK} credentials found for user '{creds['username']}'")
-    else:
-        print(f"{OK} credentials found in KAGGLE_USERNAME / KAGGLE_KEY")
+            print(f"{BAD} {CRED_PATH} is not valid JSON: {exc}")
+            return None
+        username, key = creds.get("username", ""), creds.get("key", "")
+        if username and key:
+            os.environ["KAGGLE_USERNAME"] = username
+            os.environ["KAGGLE_KEY"] = key
+            return str(CRED_PATH), username
 
-    # --- 2. Authentication ---
+    return None
+
+
+def check() -> int:
+    print(f"Checking Kaggle access for '{config.KAGGLE_COMPETITION}'...\n")
+
+    if config.ENV_LOADED:
+        print(f"{OK} loaded {config.ENV_FILE}")
+    else:
+        print(f"         (no .env at {config.ENV_FILE})")
+
+    # --- 1. Credentials present ---
+    resolved = _resolve_credentials()
+    if resolved is None:
+        return _fail(
+            "No Kaggle credentials found.",
+            "",
+            "Recommended -- keep them in the repo-root .env:",
+            f"  1. cp .env.example .env          (in {config.REPO_ROOT})",
+            f"  2. Sign in, open {TOKEN_URL}",
+            "  3. Under 'API', click 'Create New Token' -- it downloads kaggle.json",
+            "  4. Copy the username and key values from it into .env as",
+            "     KAGGLE_USERNAME= and KAGGLE_KEY=",
+            "",
+            ".env is gitignored, so the credentials are never committed.",
+        )
+    source, username = resolved
+    print(f"{OK} credentials for '{username}' (from {source})")
+
+    # --- 2. Client construction ---
+    # Note: KaggleApi.authenticate() only LOADS credentials -- it performs no
+    # round trip, so it succeeds happily with a completely invalid key. The real
+    # verification is step 3.
     try:
         from kaggle.api.kaggle_api_extended import KaggleApi
+
         api = KaggleApi()
         api.authenticate()
     except Exception as exc:  # noqa: BLE001 -- surface whatever the client raises
-        return _fail(f"Authentication failed: {exc}",
-                     "The token may be revoked. Create a new one at " + TOKEN_URL)
-    print(f"{OK} authenticated")
+        return _fail(
+            f"Could not initialise the Kaggle client: {exc}",
+            "If you pasted into .env, check for stray quotes or whitespace.",
+        )
+    print(f"{OK} client initialised (credentials not yet verified)")
 
     # --- 3. Competition rules accepted ---
-    # This is the check that matters. A 403 here almost always means the rules
+    # The check that actually matters. A 403 here almost always means the rules
     # have not been accepted, NOT that the token is bad.
     try:
         files = api.competition_list_files(config.KAGGLE_COMPETITION)
         names = sorted(str(getattr(f, "name", f)) for f in files)
     except Exception as exc:  # noqa: BLE001
         text = str(exc)
-        if "403" in text or "Forbidden" in text.lower():
+        lowered = text.lower()
+        # 401 and 403 mean genuinely different things here and have different
+        # fixes, so do not collapse them into one message.
+        if "401" in text or "unauthorized" in lowered:
             return _fail(
-                "Authenticated, but access to the competition data is forbidden.",
-                "This is almost certainly unaccepted competition rules, not a bad token.",
+                "Credentials rejected (401 Unauthorized).",
+                "The username/key pair is wrong, revoked, or mistyped -- note that",
+                "KaggleApi.authenticate() above does NOT verify anything, so a bad",
+                "key gets that far regardless.",
+                f"Create a fresh token at {TOKEN_URL} and re-copy both values.",
+            )
+        if "403" in text or "forbidden" in lowered:
+            return _fail(
+                "Credentials are valid, but competition data access is forbidden (403).",
+                "This means the competition rules have not been accepted.",
                 f"Open {RULES_URL} and click 'I Understand and Accept'.",
             )
         return _fail(f"Could not list competition files: {exc}")
