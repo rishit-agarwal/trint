@@ -45,9 +45,3 @@ tasks.withType<Test>().configureEach {
     // than a stack trace when Docker Desktop is not running.
     systemProperty("testcontainers.reuse.enable", "true")
 }
-
-// The Spring Boot application class does not exist yet -- this module currently
-// carries the Flyway migrations and their Testcontainers tests. Packaging a boot
-// jar without a main class fails the build, so disable it until the app lands.
-tasks.named("bootJar") { enabled = false }
-tasks.named("jar") { enabled = true }

@@ -1,0 +1,15 @@
+# Dashboards are provisioned from committed JSON, never hand-built in the UI.
+# A dashboard that exists only in a screenshot is not reproducible, and one that
+# exists only in a running container disappears with the volume.
+apiVersion: 1
+providers:
+  - name: tip
+    orgId: 1
+    folder: Transaction Integrity Platform
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards
+      foldersFromFilesStructure: false

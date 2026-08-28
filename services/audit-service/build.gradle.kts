@@ -1,5 +1,4 @@
-// Placeholder so the multi-module build and the Docker dependency layer resolve.
-// Filled in when this service is implemented.
+// Append-only audit trail and reconciliation.
 
 plugins {
     java
@@ -13,10 +12,15 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.kafka:spring-kafka")
     implementation("io.micrometer:micrometer-registry-prometheus")
+    implementation("org.springframework.boot:spring-boot-starter-jdbc")
+    runtimeOnly("org.postgresql:postgresql")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
+    testImplementation("org.assertj:assertj-core:3.27.3")
+    testImplementation("org.testcontainers:junit-jupiter:${rootProject.extra["testcontainersVersion"]}")
+    testImplementation("org.testcontainers:postgresql:${rootProject.extra["testcontainersVersion"]}")
+    testImplementation("org.postgresql:postgresql")
+    testImplementation("org.flywaydb:flyway-core")
+    testImplementation("org.flywaydb:flyway-database-postgresql")
+    testImplementation(files("../ledger-service/src/main/resources"))
 }
-
-// No application class yet, so there is nothing to package.
-tasks.named("bootJar") { enabled = false }
-tasks.named("jar") { enabled = true }

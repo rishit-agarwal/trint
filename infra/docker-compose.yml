@@ -203,3 +203,114 @@ services:
       - ./kafka/create-topics.sh:/config/create-topics.sh:ro
     entrypoint: ["bash", "/config/create-topics.sh"]
     restart: on-failure
+
+  # --------------------------------------------------------------------------
+  # Application services.
+  #
+  # All four share one parameterised Dockerfile at the repo root; four copies
+  # drift, and the drift only shows up under load in whichever one was missed.
+  #
+  # The model bundle is mounted read-only. Swapping a model version is then a
+  # volume change and a restart rather than an image rebuild -- which is also how
+  # model versioning gets demonstrated without any MLOps tooling.
+  # --------------------------------------------------------------------------
+
+  replay-producer:
+    <<: *service-defaults
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: replay-producer
+    container_name: tip-replay-producer
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    ports:
+      - "8081:8081"
+    environment:
+      SERVER_PORT: 8081
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9093
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+    deploy:
+      resources:
+        limits: {memory: 768m, cpus: "1.0"}
+
+  fraud-scoring-service:
+    <<: *service-defaults
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: fraud-scoring-service
+    container_name: tip-fraud-scoring
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    ports:
+      - "8082:8082"
+    environment:
+      SERVER_PORT: 8082
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9093
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      TIP_MODEL_PATH: /models/model.onnx
+      TIP_SPEC_PATH: /models/feature_spec.json
+      TIP_ALLOW_SYNTHETIC_MODEL: "false"
+    volumes:
+      - ../artifacts/model:/models:ro
+    deploy:
+      resources:
+        limits: {memory: 1g, cpus: "2.0"}
+
+  ledger-service:
+    <<: *service-defaults
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: ledger-service
+    container_name: tip-ledger
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8083:8083"
+    environment:
+      SERVER_PORT: 8083
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9093
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      POSTGRES_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-tip}
+      POSTGRES_USER: ${POSTGRES_USER:-tip}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tip_local_dev_only}
+      # Exposes /control/relay/{pause,resume} for CE-07. Deliberately a profile:
+      # an endpoint that can stop the relay should not exist by default.
+      SPRING_PROFILES_ACTIVE: ${LEDGER_PROFILES:-default}
+    deploy:
+      resources:
+        limits: {memory: 768m, cpus: "1.5"}
+
+  audit-service:
+    <<: *service-defaults
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: audit-service
+    container_name: tip-audit
+    depends_on:
+      ledger-service:
+        condition: service_healthy
+    ports:
+      - "8084:8084"
+    environment:
+      SERVER_PORT: 8084
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9093
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      POSTGRES_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-tip}
+      POSTGRES_USER: ${POSTGRES_USER:-tip}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tip_local_dev_only}
+    deploy:
+      resources:
+        limits: {memory: 512m, cpus: "0.5"}

@@ -1,0 +1,56 @@
+spring:
+  application:
+    name: audit-service
+
+  datasource:
+    url: ${POSTGRES_URL:jdbc:postgresql://localhost:5432/tip}
+    username: ${POSTGRES_USER:tip}
+    password: ${POSTGRES_PASSWORD:tip_local_dev_only}
+    hikari:
+      maximum-pool-size: 8
+      minimum-idle: 2
+
+  # audit-service does NOT own the schema. ledger-service runs the migrations;
+  # two services migrating the same database race each other at startup.
+  flyway:
+    enabled: false
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: audit
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      isolation-level: read_committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: io.confluent.kafka.serializers.KafkaAvroDeserializer
+      properties:
+        schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8085}
+        specific.avro.reader: true
+        max.poll.records: 200
+
+tip:
+  audit:
+    events-topic: ledger.events
+    dlt-topic: transactions.scored.DLT
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: audit-service
+
+server:
+  port: 8084
+
+logging:
+  level:
+    com.tip.audit: INFO
+    org.apache.kafka: WARN
