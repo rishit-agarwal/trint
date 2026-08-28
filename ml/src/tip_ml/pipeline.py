@@ -24,7 +24,7 @@ from __future__ import annotations
 import argparse
 import logging
 
-from . import config, export_onnx, model_card, parity_fixture, synthetic, train
+from . import config, data, export_onnx, model_card, parity_fixture, synthetic, train
 from .split import write_splits
 
 log = logging.getLogger(__name__)
@@ -41,7 +41,11 @@ def run(use_synthetic: bool = False, n_synthetic: int = 60_000,
         # test split rather than regenerating and drifting.
         write_splits(splits)
     else:
-        log.info("=== Step 1/5: data + temporal split ===")
+        log.info("=== Step 1/5: download, join, temporal split ===")
+        # Downloading here rather than making the caller run tip_ml.data first:
+        # download() is a no-op once the raw files are present, so this stays
+        # cheap on re-runs and the module docstring's "one command" is true.
+        data.download()
         write_splits()
         splits = None
 

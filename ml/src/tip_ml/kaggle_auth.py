@@ -148,7 +148,7 @@ def probe_download_permission(competition: str) -> tuple[bool, str]:
     try:
         status = response.status_code
         if status in (200, 302, 303, 307):
-            return True, f"download authorised (HTTP {status})"
+            return True, f"HTTP {status}"
         # Kaggle's message here is explicit and worth surfacing verbatim rather
         # than paraphrasing.
         detail = " ".join(response.text[:300].split())
