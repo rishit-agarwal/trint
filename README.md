@@ -191,6 +191,10 @@ cd ml && .venv/Scripts/python -m pytest tests/ -q   # 111 passed
 ./scripts/verify-stack.sh                           #  18 topology assertions
 ```
 
+The 82 Java results carry **zero failures, zero errors and zero skips** — worth stating
+separately, because a skipped test is the quiet way a suite overstates its own coverage. The
+one suite that does not run is named in the table below rather than silently skipped.
+
 | Layer | Suite | Tests | Runs against |
 |---|---|---|---|
 | Feature engineering | `test_features.py` | 25 | — |
@@ -238,6 +242,20 @@ broke, and deleting it. A rule that has never failed may be passing vacuously.
 ---
 
 ## Running it
+
+### Prerequisites
+
+| Need | Why it bites |
+|---|---|
+| **JDK 21** | Gradle run on JDK 11 fails with `Could not resolve spring-boot-gradle-plugin:3.5.16` — which reads like a network fault, not a JVM version fault. Point `JAVA_HOME` at 21 before anything else. |
+| **Python 3.12** | `onnxmltools` has no confirmed 3.13 support, and the ONNX export is the serving contract. |
+| **Docker with ~8 GB** | Below roughly 2 GB free the engine wedges rather than reporting pressure. |
+| **GNU Make + Git Bash** | On Windows the `make` targets and every `scripts/*.sh` assume a POSIX shell. |
+
+```bash
+export JAVA_HOME="/c/Program Files/Eclipse Adoptium/jdk-21.0.12.101-hotspot"   # Git Bash
+./gradlew --version            # must report JVM 21
+```
 
 **Memory matters.** The full stack needs ~8 GB available to Docker. Start it staged, not all at
 once.
