@@ -12,7 +12,7 @@
 ARG SERVICE
 
 # --- build ------------------------------------------------------------------
-FROM eclipse-temurin:21-jdk AS build
+FROM eclipse-temurin:21-jdk-noble AS build
 ARG SERVICE
 
 WORKDIR /workspace
@@ -40,9 +40,9 @@ RUN ./gradlew ":services:${SERVICE}:bootJar" --no-daemon -x test && \
     cp "services/${SERVICE}/build/libs/${SERVICE}-0.1.0.jar" /workspace/app.jar
 
 # --- runtime ----------------------------------------------------------------
-# Jammy, NOT Alpine. ONNX Runtime's native library links glibc; musl fails at
+# Noble (Ubuntu 24.04 LTS), NOT Alpine. ONNX Runtime's native library links glibc; musl fails at
 # runtime rather than at build time, which is a much worse place to find out.
-FROM eclipse-temurin:21-jre-jammy AS runtime
+FROM eclipse-temurin:21-jre-noble AS runtime
 ARG SERVICE
 ENV SERVICE=${SERVICE}
 
