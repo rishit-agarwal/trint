@@ -115,4 +115,20 @@ public class LedgerKafkaConfig {
             org.springframework.kafka.core.ProducerFactory<String, LedgerEvent> producerFactory) {
         return new KafkaTemplate<>(producerFactory);
     }
+
+    /**
+     * Template used by the dead-letter recoverer to republish the failed record.
+     *
+     * <p>Separate from {@link #ledgerEventTemplate} because the value types differ and Spring
+     * resolves {@code KafkaTemplate} injection points by their generic parameters: the outbox
+     * publishes {@code LedgerEvent}, while the DLT carries the {@code ScoredTransaction} that
+     * could not be posted. A single template cannot satisfy both, and the missing one is not a
+     * compile error — it surfaces only at context refresh, when the container fails to start.
+     */
+    @Bean
+    public KafkaTemplate<String, ScoredTransaction> scoredTransactionTemplate(
+            org.springframework.kafka.core.ProducerFactory<String, ScoredTransaction>
+                    producerFactory) {
+        return new KafkaTemplate<>(producerFactory);
+    }
 }
