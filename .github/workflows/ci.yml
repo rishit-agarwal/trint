@@ -1,0 +1,75 @@
+# Runs the full suite on every push and pull request.
+#
+# This exists because of a specific failure. `AuditServiceTest` needs Docker for
+# Testcontainers, the development machine could not spare the memory, and so the
+# suite sat committed-but-unrun for weeks -- hiding a real defect in the audit
+# service's deduplication path that only real PostgreSQL could surface. A green
+# badge is secondary; the point is that the Docker-dependent suites now run
+# somewhere that always has Docker, rather than depending on anyone remembering
+# to run them locally.
+#
+# Both jobs run the heavyweight tests deliberately: the Java job exercises the
+# Python->Java parity gate against the committed model.onnx, and three suites
+# against a real Postgres 16 container. Neither is mocked.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python 3.12
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # onnxmltools has no confirmed 3.13 support and the ONNX export is the
+          # serving contract, so the version is pinned rather than floating.
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: ml/pyproject.toml
+
+      - name: Install
+        working-directory: ml
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Test
+        working-directory: ml
+        run: pytest tests/ -q
+
+  java:
+    name: Java 21 (Testcontainers)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          # JDK 21. On 11 the build fails resolving spring-boot-gradle-plugin,
+          # which reads like a network fault rather than a JVM version fault.
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Test
+        run: ./gradlew test --no-daemon
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: java-test-reports
+          path: services/*/build/reports/tests/test
+          retention-days: 14
