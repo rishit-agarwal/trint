@@ -7,7 +7,6 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -65,19 +64,24 @@ public class AuditService {
         payload.put("decision", event.getDecision());
         payload.put("committedAtMillis", event.getCommittedAtMillis().toEpochMilli());
 
-        try {
-            jdbc.update(
-                    "INSERT INTO audit_log (event_id, event_type, payload) VALUES (?, ?, ?::jsonb)",
-                    event.getEventId(), "LEDGER_EVENT", payload.toString());
-        } catch (DuplicateKeyException e) {
-            // Same logical event, different offset -- the relay republished after
-            // crashing between the send and the published_at update.
-            duplicatesDropped.increment();
-            markProcessed(topic, partition, offset);
-            return Outcome.DUPLICATE;
-        }
+        // ON CONFLICT rather than catching DuplicateKeyException. In PostgreSQL a unique
+        // violation aborts the whole transaction, so the catch block could not have run
+        // markProcessed -- every statement after the failed INSERT raises 25P02 instead.
+        // Letting the database absorb the conflict keeps the transaction alive, which is
+        // what makes the duplicate path here recoverable at all.
+        int inserted = jdbc.update(
+                "INSERT INTO audit_log (event_id, event_type, payload) VALUES (?, ?, ?::jsonb) "
+                        + "ON CONFLICT (event_id) DO NOTHING",
+                event.getEventId(), "LEDGER_EVENT", payload.toString());
 
         markProcessed(topic, partition, offset);
+        if (inserted == 0) {
+            // Same logical event, different offset -- the relay republished after
+            // crashing between the send and the published_at update. The offset is
+            // still marked, or the record would be re-examined on every restart.
+            duplicatesDropped.increment();
+            return Outcome.DUPLICATE;
+        }
         recorded.increment();
         return Outcome.RECORDED;
     }
@@ -100,17 +104,18 @@ public class AuditService {
         // A dead letter has no eventId of its own; its Kafka coordinates are its
         // identity, and they are unique by construction.
         String eventId = "dlt:" + topic + ":" + partition + ":" + offset;
-        try {
-            jdbc.update(
-                    "INSERT INTO audit_log (event_id, event_type, payload) VALUES (?, ?, ?::jsonb)",
-                    eventId, "DEAD_LETTER", payload.toString());
-        } catch (DuplicateKeyException e) {
-            duplicatesDropped.increment();
-            markProcessed(topic, partition, offset);
-            return Outcome.DUPLICATE;
-        }
+        // ON CONFLICT for the same reason as recordLedgerEvent: a caught unique violation
+        // leaves the transaction aborted and unable to mark the offset.
+        int inserted = jdbc.update(
+                "INSERT INTO audit_log (event_id, event_type, payload) VALUES (?, ?, ?::jsonb) "
+                        + "ON CONFLICT (event_id) DO NOTHING",
+                eventId, "DEAD_LETTER", payload.toString());
 
         markProcessed(topic, partition, offset);
+        if (inserted == 0) {
+            duplicatesDropped.increment();
+            return Outcome.DUPLICATE;
+        }
         recorded.increment();
         log.warn("Dead letter recorded: transaction={} reason={}", transactionId, reason);
         return Outcome.RECORDED;

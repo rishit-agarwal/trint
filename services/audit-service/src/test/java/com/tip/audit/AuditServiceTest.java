@@ -105,27 +105,39 @@ class AuditServiceTest {
         return n == null ? 0 : n;
     }
 
-    /** Insert a committed entry with balanced lines, as the ledger would. */
+    /**
+     * Insert a committed entry with balanced lines, as the ledger would.
+     *
+     * <p>The two journal lines must be written inside <b>one</b> transaction. {@code
+     * assert_balanced_entry()} is DEFERRABLE INITIALLY DEFERRED, so it fires at COMMIT — and in
+     * autocommit each statement is its own transaction, meaning the DEBIT would commit alone and
+     * trip the trigger with credits=0 before the CREDIT is ever inserted. Seeding through
+     * {@code txTemplate} is what the ledger itself does, and it is the only way the balanced pair
+     * is ever visible to the constraint as a pair.
+     */
     private long seedEntry(String transactionId, long amount) {
-        Long custId = jdbc.queryForObject(
-                "INSERT INTO accounts (account_ref, account_type) VALUES (?, 'CUSTOMER') "
-                        + "ON CONFLICT (account_ref) DO UPDATE SET account_ref = EXCLUDED.account_ref "
-                        + "RETURNING id",
-                Long.class, "cust-" + transactionId);
-        Long merchId = jdbc.queryForObject(
-                "INSERT INTO accounts (account_ref, account_type) VALUES (?, 'MERCHANT') "
-                        + "ON CONFLICT (account_ref) DO UPDATE SET account_ref = EXCLUDED.account_ref "
-                        + "RETURNING id",
-                Long.class, "merch-" + transactionId);
-        Long entryId = jdbc.queryForObject(
-                "INSERT INTO journal_entries (transaction_id, event_time, decision) "
-                        + "VALUES (?, now(), 'APPROVE') RETURNING id",
-                Long.class, transactionId);
-        jdbc.update("INSERT INTO journal_lines (entry_id, account_id, direction, amount_minor) "
-                + "VALUES (?, ?, 'DEBIT', ?)", entryId, custId, amount);
-        jdbc.update("INSERT INTO journal_lines (entry_id, account_id, direction, amount_minor) "
-                + "VALUES (?, ?, 'CREDIT', ?)", entryId, merchId, amount);
-        return entryId;
+        Long entryId = txTemplate.execute(s -> {
+            Long custId = jdbc.queryForObject(
+                    "INSERT INTO accounts (account_ref, account_type) VALUES (?, 'CUSTOMER') "
+                            + "ON CONFLICT (account_ref) DO UPDATE SET account_ref = EXCLUDED.account_ref "
+                            + "RETURNING id",
+                    Long.class, "cust-" + transactionId);
+            Long merchId = jdbc.queryForObject(
+                    "INSERT INTO accounts (account_ref, account_type) VALUES (?, 'MERCHANT') "
+                            + "ON CONFLICT (account_ref) DO UPDATE SET account_ref = EXCLUDED.account_ref "
+                            + "RETURNING id",
+                    Long.class, "merch-" + transactionId);
+            Long id = jdbc.queryForObject(
+                    "INSERT INTO journal_entries (transaction_id, event_time, decision) "
+                            + "VALUES (?, now(), 'APPROVE') RETURNING id",
+                    Long.class, transactionId);
+            jdbc.update("INSERT INTO journal_lines (entry_id, account_id, direction, amount_minor) "
+                    + "VALUES (?, ?, 'DEBIT', ?)", id, custId, amount);
+            jdbc.update("INSERT INTO journal_lines (entry_id, account_id, direction, amount_minor) "
+                    + "VALUES (?, ?, 'CREDIT', ?)", id, merchId, amount);
+            return id;
+        });
+        return entryId == null ? 0L : entryId;
     }
 
     @Nested
