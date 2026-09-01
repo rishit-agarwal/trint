@@ -1,32 +1,136 @@
 # Load test results
 
-**Status: not yet measured.** Every cell below stays blank until a run produces it.
+**Status: LT-01 and LT-02 measured.** LT-03 through LT-06 remain unrun and their
+cells stay blank. Every number below came from a real run on the hardware named
+in the provenance row; nothing here is estimated or extrapolated.
 
-That is a deliberate policy, not an oversight. A results table populated with
-plausible-looking estimates is worse than an empty one: it invites a reader to
-trust numbers nobody measured, and the first interviewer to ask "how did you get
-that?" finds out. Blank cells are honest and take thirty seconds to fill once the
-runs happen.
+## Headline result
+
+**Sustained end-to-end capacity is ~350 msg/s, and the ledger's database writes
+set it — not ONNX inference.**
+
+At the LT-02 target of 500 msg/s the ingest and scoring stages keep pace without
+difficulty. The ledger commits at 350/s, so the backlog grows monotonically and
+the run sits **above the breakpoint** as this document defines it. Per-stage
+latency stays excellent throughout — every stage is single-digit milliseconds —
+while end-to-end latency collapses into minutes, because the time is spent
+queued rather than processing.
+
+That distinction is the whole point of measuring queue depth instead of response
+time. The `/ingest` endpoint returned `202 Accepted` for all 448,940 requests at
+a p95 of 13.2 ms while the pipeline behind it fell steadily further behind.
 
 ## Results
 
+### Ingest — replay-producer, LT-02
+
 | Metric | Value | Conditions |
 |---|---|---|
-| Sustained throughput | — msg/s | LT-02, `full` profile, 6 partitions, 1 scoring replica |
-| Breakpoint | — msg/s | LT-03, lag-growth definition below |
-| e2e p50 / p95 / p99 | — / — / — ms | at sustained rate |
-| Inference p50 (in-process) | — ms | batch size — |
-| Inference p99 (in-process) | — ms | batch size — |
-| Feature assembly p99 | — ms | |
-| Ledger commit p99 | — ms | |
-| Consumer lag recovery | — s | after CE-01, from — peak lag |
-| Spike time-to-drain | — s | LT-04, 10× baseline for 60 s |
-| Soak heap drift | — % | LT-05, 2 h at 60% of breakpoint |
-| Scale-out gain (1 → 3 replicas) | — % | LT-06 |
-| Rebalance pause | — s | LT-06, during scale-out |
-| HTTP + Avro overhead | — ms | `/ingest` path vs `kafka-producer-perf-test` direct |
+| Sustained request rate | **498.85 req/s** | 448,940 requests, 15 min |
+| Failed requests | **0** (0.00%) | 448,940 / 448,940 checks passed |
+| HTTP p50 / p90 / p95 | 5.38 / 9.04 / **13.2 ms** | k6 `http_req_duration` |
+| Dropped iterations | 1,060 (0.24%) | k6 could not allocate a VU in time |
 
-Hardware: — · Commit: — · Date: —
+### Scoring — in-process ONNX, LT-02
+
+| Metric | Value | Conditions |
+|---|---|---|
+| Throughput | **480 msg/s** | keeps pace with ingest |
+| Inference p50 / p95 / p99 | 0.75 / 2.01 / **3.30 ms** | mean batch 4.92 records |
+| Consumed vs produced | 450,122 = 450,122 | **zero loss** |
+| Final consumer lag | **0** | fully caught up |
+| Model load time | 0.74 s | PRD budget < 3 s |
+| ONNX session pool | 3 | |
+
+### Ledger — the bottleneck, LT-02
+
+| Metric | Value | Conditions |
+|---|---|---|
+| Commit throughput | **349.86 commits/s** | the ceiling for the whole pipeline |
+| Commit p50 / p95 / p99 | 1.72 / 4.50 / **8.14 ms** | per-commit latency is *fine* |
+| Received vs committed | 322,861 = 322,861 | no drops, no imbalance |
+| DLT messages | **0** | |
+| Outbox pending at end | 28 | relay draining normally |
+
+Note the shape of this: commit latency is single-digit milliseconds and healthy.
+The constraint is not slow commits, it is **commit concurrency** — 350/s is what
+this configuration achieves against one Postgres container sharing four cores
+with everything else.
+
+### End-to-end latency — LT-02, above breakpoint
+
+| Metric | Value |
+|---|---|
+| Observations within 30 s | **16,077 of 331,646** (4.8%) |
+| Mean e2e latency | **431 s** |
+| p50 / p95 / p99 | **> 30 s** — histogram saturated at its top bucket |
+
+These percentiles are reported as "> 30 s" rather than given a number, because
+the histogram's largest bucket is 30 s and 95% of observations exceeded it. A
+figure interpolated past the top bucket would be fabricated precision. **The
+e2e p99 < 500 ms pass criterion for LT-02 fails**, which is the correct outcome
+for a run above the breakpoint.
+
+### Recovery — drain after the 15-minute overload
+
+| Metric | Value |
+|---|---|
+| Peak ledger lag | 158,433 messages |
+| Drain rate, ingest stopped | 356 – 597 msg/s |
+| Ledger drained to floor | **270 s** |
+| Audit drained to zero | **630 s** |
+
+Drain rate exceeds the 350/s achieved under load, because once k6 and the
+ingest path stop competing for the same four cores the ledger gets more of them.
+That gap is the CPU contention caveat below, quantified.
+
+### The lag floor is 6, not 0
+
+Ledger lag drains to exactly **6** and stays there. This is not a stuck message.
+`transactions.scored` has 6 partitions, `fraud-scoring` produces to it
+transactionally, and every committed Kafka transaction writes one control record
+per partition. A `read_committed` consumer never delivers control records, but
+they occupy an offset, so reported lag floors at one per partition.
+
+**`lag == 0` is therefore the wrong health assertion for an EOS pipeline** — it
+can never be true. The correct assertion is `lag <= partition_count`, or better,
+that lag is not *growing*.
+
+### Not yet measured
+
+| Metric | Value | Conditions |
+|---|---|---|
+| Breakpoint (precise) | — msg/s | LT-03; LT-02 establishes only that it is below 500 |
+| Inference p99 under LT-03 | — ms | |
+| Spike time-to-drain | — s | LT-04 |
+| Soak heap drift | — % | LT-05 |
+| Scale-out gain (1 → 3 replicas) | — % | LT-06 |
+| Rebalance pause | — s | LT-06 |
+| HTTP + Avro overhead | — ms | vs `kafka-producer-perf-test` direct |
+
+## Provenance
+
+**Hardware:** AMD Ryzen 5 5600H (6 cores / 12 threads), 15.3 GB host RAM ·
+Windows 11 + WSL2 · Docker Desktop 29.6.1 limited to **4 CPUs / 7.76 GiB**
+**Stack:** 12 containers — 4 services (replay-producer, fraud-scoring, ledger,
+audit) · 3 infrastructure (Kafka 7.9.9, Schema Registry 7.9.9, Postgres 16) ·
+5 observability (Prometheus 3.1.0, Grafana 11.5.1, kafka-exporter,
+postgres-exporter, cAdvisor). Plus `kafka-init`, a one-shot topic creator that
+exits 0.
+**Commit:** `258430e` plus the uncommitted fixes from this run — see below
+**Date:** 2026-09-01, LT-02 window 08:15:11Z – 08:30:15Z
+
+The stack did not start before this run. Three defects blocked it, all fixed
+here: `ledger-service` could not construct its Spring context (a missing
+`KafkaTemplate<String, ScoredTransaction>` bean for dead-letter routing), the
+`eclipse-temurin` jammy base images extracted as zero-byte binaries on this
+engine, and `gradlew` plus every `scripts/*.sh` was committed non-executable.
+**These are the first numbers this system has ever produced.**
+
+`node-exporter` did not start on Docker Desktop (it bind-mounts `/` with
+`rslave`, unsupported on WSL2), so host-level CPU is absent from this run and
+the per-core secondary figure promised below is not reported. Container CPU via
+cAdvisor was collected.
 
 ## Breakpoint definition
 

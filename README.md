@@ -1,5 +1,7 @@
 # Nostro — Transaction Integrity Platform
 
+[![CI](https://github.com/BoxBob/nostro/actions/workflows/ci.yml/badge.svg)](https://github.com/BoxBob/nostro/actions/workflows/ci.yml)
+
 An event-driven transaction processing platform (Spring Boot · Kafka · Postgres) that enforces
 core-banking correctness guarantees end to end, with a fraud model served in-process via ONNX
 Runtime.
@@ -14,26 +16,27 @@ Runtime.
 | | |
 |---|---|
 | **Code** | All 9 phases implemented · 4 services · 12-container stack |
-| **Tests verified** | **193 passing** (111 Python · 82 Java) · [details](docs/testing.md) |
+| **Tests verified** | **210 passing** (111 Python · 99 Java) · [details](docs/testing.md) |
 | **Model** | Trained on real IEEE-CIS · **PR-AUC 0.4633**, 2.59× baseline |
 | **Parity gate** | **max\|java−python\| = 8.941e-08** over 10,000 rows · zero decision disagreements |
-| **Measured** | Model quality · ledger correctness · scoring end-to-end |
-| **Not measured** | **Throughput, latency percentiles, chaos outcomes** — see below |
+| **Throughput** | **~350 msg/s sustained** · ledger-bound, not inference-bound · [LT-02](docs/load-results.md) |
+| **Measured** | Model quality · ledger correctness · scoring e2e · LT-01, LT-02 |
+| **Not measured** | **LT-03–LT-06, chaos outcomes** — see below |
 
-### What is not measured, and why
+### What is measured, and what is not
 
-The load and chaos harnesses are written, syntax-checked and committed. **They have not been
-run.** The development machine could not hold the full stack: 12 containers plus four JVMs need
-roughly 8 GB of Docker memory, and with other applications open only ~0.8–2 GB was available.
-Docker's engine wedged twice under the pressure.
+`AuditServiceTest`, LT-01 and LT-02 were all in the "written but never run" category until this
+machine had Docker memory to spare. Running them cost three startup-blocking defects, all fixed:
+the audit service could not dedupe by `event_id` at all, `ledger-service` could not construct its
+Spring context, and `gradlew` plus every `scripts/*.sh` was committed non-executable. See
+[what the suite caught](docs/testing.md#bugs-the-suite-has-already-caught).
 
-One consequence to be explicit about: **`AuditServiceTest` (19 tests) is written and compiles, but
-has never been executed** — it needs Testcontainers, which needs Docker. It is excluded from the
-193 above. Every other count in this README was observed in a real run.
+**Every number in this README was observed in a real run.** [docs/load-results.md](docs/load-results.md)
+now carries LT-01 and LT-02 with full provenance.
 
-So [docs/load-results.md](docs/load-results.md) and [docs/chaos-results.md](docs/chaos-results.md)
-are **templates with blank cells**. Every performance number in this repository is either measured
-and cited, or absent. There are no estimates. Filling them in needs a machine with ~8 GB free.
+Still unrun: **LT-03 through LT-06** (breakpoint ramp, spike, soak, scale-out) and all eight chaos
+experiments, so [docs/chaos-results.md](docs/chaos-results.md) remains a template with blank cells.
+Those cells stay blank rather than estimated.
 
 ---
 
@@ -168,30 +171,51 @@ split exists to prevent. The reported model is the one validation chose.
 | Model load time | **0.485 s** (PRD budget < 3 s) |
 | End-to-end scoring | Verified through live Kafka |
 
-### Performance — not measured
+### Performance — measured (LT-01, LT-02)
+
+**Sustained end-to-end capacity is ~350 msg/s, set by the ledger's database
+writes — not by ONNX inference.**
+
+| Stage | Throughput | Latency p50 / p95 / p99 |
+|---|---|---|
+| Ingest (HTTP `/ingest`) | **498.85 req/s**, 0 failures in 448,940 | 5.38 / 13.2 / — ms |
+| Scoring (in-process ONNX) | 480 msg/s, lag drains to 0 | **0.75 / 2.01 / 3.30 ms** |
+| **Ledger (bottleneck)** | **349.86 commits/s** | 1.72 / 4.50 / **8.14 ms** |
 
 | Metric | Value | Conditions |
 |---|---|---|
-| Sustained throughput | — msg/s | LT-02 |
-| Breakpoint | — msg/s | LT-03, lag-growth definition |
-| e2e p50 / p95 / p99 | — / — / — ms | at sustained rate |
-| Inference p99 | — ms | batch size — |
-| Consumer lag recovery | — s | after CE-01 |
-| Reconciliation accuracy | — % | full replay |
+| Sustained throughput | **~350 msg/s** | ledger-bound; LT-02 ran at 500 and fell behind |
+| e2e p50 / p95 / p99 | **> 30 s** | *above breakpoint* — see below |
+| Mean e2e latency | 431 s | 16,077 of 331,646 observations within 30 s |
+| Message loss | **0** | 450,122 consumed = 450,122 produced |
+| DLT messages | **0** | |
+| Lag recovery after 15 min overload | **270 s** ledger · 630 s audit | drains at 356–597 msg/s |
 
-Hardware: — · Commit: — · Date: —
+Hardware: AMD Ryzen 5 5600H (6C/12T), Docker limited to 4 CPUs / 7.76 GiB ·
+Commit: `258430e` + this run's fixes · Date: 2026-09-01
+
+**The e2e numbers are bad on purpose, and they are the interesting part.** Every
+individual stage is single-digit milliseconds. Run the pipeline above its
+breakpoint and end-to-end latency still collapses into minutes, because the time
+is spent *queued*, not *processing* — while `/ingest` keeps returning `202
+Accepted` at a 13 ms p95. That is exactly why the breakpoint is defined on
+consumer lag rather than response time. Full analysis, including why ledger lag
+floors at 6 rather than 0 in an exactly-once pipeline, is in
+[docs/load-results.md](docs/load-results.md).
+
+LT-03 through LT-06 and the chaos experiments remain unrun.
 
 ---
 
-## Test suite — 193 verified
+## Test suite — 210 verified
 
 ```bash
 cd ml && .venv/Scripts/python -m pytest tests/ -q   # 111 passed
-./gradlew test                                      #  82 passed (+19 unrun, see above)
-./scripts/verify-stack.sh                           #  18 topology assertions
+./gradlew test                                      #  99 passed
+./scripts/verify-stack.sh                           #  20 topology assertions
 ```
 
-The 82 Java results carry **zero failures, zero errors and zero skips** — worth stating
+The 99 Java results carry **zero failures, zero errors and zero skips** — worth stating
 separately, because a skipped test is the quiet way a suite overstates its own coverage. The
 one suite that does not run is named in the table below rather than silently skipped.
 
@@ -210,8 +234,8 @@ one suite that does not run is named in the table below rather than silently ski
 | Scoring service | `ScoringServiceTest` | 13 | the real ONNX model |
 | **Database schema** | `MigrationSchemaTest` | 19 | **real Postgres 16** |
 | **Ledger service** | `LedgerServiceIntegrationTest` | 14 | **real Postgres 16** |
-| Audit & reconciliation | `AuditServiceTest` | *19 — written, never run* | Postgres (blocked) |
-| Deployed topology | `verify-stack.sh` | 18 | the running stack |
+| **Audit & reconciliation** | `AuditServiceTest` | 17 | **real Postgres 16** |
+| Deployed topology | `verify-stack.sh` | 20 | the running stack |
 
 Database tests run against **real Postgres via Testcontainers, not H2** — a `DEFERRABLE`
 constraint trigger and role privileges do not exist in an in-memory substitute, so testing against
@@ -224,6 +248,8 @@ Each was a real defect found by a test rather than by luck. Full list in
 
 | Found by | Defect |
 |---|---|
+| Stack bring-up | **`ledger-service` could never start** — `ledgerErrorHandler` needed a `KafkaTemplate<String, ScoredTransaction>` bean that was never defined, so context refresh failed |
+| `AuditServiceTest` | **`AuditService` could not dedupe by `event_id` at all** — the `DuplicateKeyException` recovery path was unreachable on PostgreSQL, turning a relay redelivery into an infinite poison-pill loop |
 | `SchemaRoundTripTest` | **Avro 1.12 added a class-security validator** — would have crash-looped every service container on its first message |
 | `test_threshold.py` | `threshold.select()` silently emitted ledger-driving thresholds from a split containing **zero fraud labels** |
 | `ArchitectureTest` | Caught **my own code** copying `labelIsFraud` onto the scored record — see below |
@@ -315,7 +341,7 @@ nostro/
 │   └── grafana/                         4 dashboards, 37 panels, as committed JSON
 ├── loadtest/                            LT-01 … LT-06
 ├── scripts/
-│   ├── verify-stack.sh                  18 topology assertions
+│   ├── verify-stack.sh                  20 topology assertions
 │   ├── wait-healthy.sh                  cold-start timing
 │   └── chaos/                           CE-01 … CE-08 + run-all
 ├── docs/                                database · infrastructure · scoring · testing

@@ -1,15 +1,12 @@
 # Testing
 
-**193 verified · 111 Python · 82 Java.**
-
-Plus 19 written-but-unrun (`AuditServiceTest`), excluded from that count because
-Testcontainers needs Docker and the development machine ran out of memory. Every
-number above was observed in a real run.
+**210 verified · 111 Python · 99 Java.** Zero failures, zero errors, zero skips.
+Every number here was observed in a real run.
 
 ```bash
 cd ml && .venv/Scripts/python -m pytest tests/ -v     # 111
-./gradlew test                                        #  82
-./scripts/verify-stack.sh                             # 18 topology assertions
+./gradlew test                                        #  99
+./scripts/verify-stack.sh                             # 20 topology assertions
 ```
 
 The suite is organised around a single principle: **test the thing that would actually go wrong,
@@ -36,8 +33,8 @@ bug will be.
 | Architecture rules | `ArchitectureTest` | 4 | compiled scoring bytecode |
 | **Database schema** | `MigrationSchemaTest` | 19 | **real Postgres 16** (Testcontainers) |
 | **Ledger service** | `LedgerServiceIntegrationTest` | 14 | **real Postgres 16** |
-| Audit & reconciliation | `AuditServiceTest` | *19 — unrun* | Postgres (blocked on memory) |
-| Deployed topology | `verify-stack.sh` | 18 | the running compose stack |
+| **Audit & reconciliation** | `AuditServiceTest` | 17 | **real Postgres 16** (Testcontainers) |
+| Deployed topology | `verify-stack.sh` | 20 | the running compose stack |
 
 ---
 
@@ -134,6 +131,38 @@ Written down because each one was a real defect found by a test rather than by l
 | 5 | `verify-stack.sh` work | `KAFKA_LISTENERS: INTERNAL://kafka:9093` binds only that interface, so `localhost` was unreachable inside the container. Healthcheck failed forever while **Kafka logged no errors and worked perfectly** |
 | 6 | `test_artifacts.py` | Exact rank equality between float32 (ONNX) and float64 (Python) is unachievable — 6 inversions in 10,000, largest 1.8e-07. The assertion now tests what matters: no inversion exceeding the parity tolerance |
 | 7 | ArchUnit probe | Confirmed the label-leakage rule fires on a real violation rather than passing vacuously |
+| 8 | `AuditServiceTest` (first execution) | **`AuditService` could not dedupe by `event_id` at all.** Both append paths caught `DuplicateKeyException` and called `markProcessed` from inside the catch — but in PostgreSQL a unique violation aborts the transaction, so every statement after the failed INSERT raises `25P02`. The recovery path was unreachable by construction |
+| 9 | `AuditServiceTest` (first execution) | The test's own `seedEntry` helper wrote the DEBIT and CREDIT lines as separate autocommit statements, so the deferred balance trigger fired on the DEBIT alone. The constraint caught the harness that was seeding around it |
+
+| 10 | Stack bring-up | **`ledger-service` could never start.** `ledgerErrorHandler` requires a `KafkaTemplate<String, ScoredTransaction>` for dead-letter routing; the config defined only `KafkaTemplate<String, LedgerEvent>` for the outbox relay. Spring resolves `KafkaTemplate` injection points by generic parameter, so nothing satisfied it and context refresh failed |
+| 11 | Linux/CI portability | `gradlew` and all 12 `scripts/*.sh` were committed mode `100644`. Windows and Git Bash ignore the mode, so every documented command was broken on Linux and macOS clones — and on any CI runner |
+
+### On #8, which is the one that matters
+
+The other entries are tooling faults, harness faults, or a rule verified against a probe. #8 was a
+live defect on a documented failure path.
+
+`audit_log.event_id UNIQUE` exists for one scenario, named in `AuditService`'s own Javadoc: the
+outbox relay republishes after crashing between the Kafka send and the `published_at` update, so
+the same `eventId` arrives at a **new** offset. The offset-keyed dedupe cannot catch it — that is
+precisely why the second mechanism exists.
+
+When that happened, the INSERT raised a unique violation, the catch block ran `markProcessed`
+against an already-aborted transaction, and the exception propagated out of the consumer. The
+offset was never marked. Kafka redelivered the same record, forever: **an infinite poison-pill loop
+on the exact path the audit service exists to handle.**
+
+Three properties made it durable. It is invisible to review — the catch block reads as obviously
+correct. It is invisible to any database that permits continuing after a statement error, so an
+in-memory substitute would have shown green. And it only fires on a redelivery, which does not
+happen on a healthy run. It needed real PostgreSQL *and* a test that deliberately republishes a
+recorded event at a new offset. The fix pushes the conflict into the database — `ON CONFLICT
+(event_id) DO NOTHING`, then branch on the affected row count — so the transaction is never
+aborted and the offset is marked on both paths.
+
+The uncomfortable part is worth stating plainly: this suite sat written-but-unrun because the
+development machine could not spare the memory for Docker. The bug was committed, documented, and
+described in prose as working. Nothing but executing the tests would have found it.
 
 ---
 
